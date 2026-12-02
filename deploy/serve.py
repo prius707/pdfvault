@@ -28,15 +28,18 @@ ALLOWED_FILES = {
     "/engine.js": ("engine.js", "application/javascript; charset=utf-8"),
     "/worker.js": ("worker.js", "application/javascript; charset=utf-8"),
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/sign.js": ("sign.js", "application/javascript; charset=utf-8"),
     "/pdfvault.wasm": ("pdfvault.wasm", "application/wasm"),
+    "/vendor/pdf.min.mjs": ("vendor/pdf.min.mjs", "application/javascript; charset=utf-8"),
+    "/vendor/pdf.worker.min.mjs": ("vendor/pdf.worker.min.mjs", "application/javascript; charset=utf-8"),
 }
 
 CSP = (
     "default-src 'none'; "
     "script-src 'self' 'wasm-unsafe-eval'; "
-    "worker-src 'self'; "
+    "worker-src 'self' blob:; "
     "style-src 'self'; "
-    "img-src 'self' data:; "
+    "img-src 'self' data: blob:; "
     "connect-src 'self'; "
     "form-action 'none'; "
     "frame-ancestors 'none'; "
@@ -69,6 +72,11 @@ class HardenedHandler(http.server.BaseHTTPRequestHandler):
     def _serve(self, head_only: bool):
         path = self.path.split("?", 1)[0]
         entry = ALLOWED_FILES.get(path)
+        if not entry and path.startswith("/vendor/standard_fonts/"):
+            base = path[len("/vendor/standard_fonts/"):]
+            if "/" not in base and "\\" not in base and ".." not in base and base.endswith((".pfb", ".ttf")):
+                mime = "font/ttf" if base.endswith(".ttf") else "application/octet-stream"
+                entry = (os.path.join("vendor", "standard_fonts", base), mime)
         if not entry:
             self.send_response(404)
             self._send_security_headers()

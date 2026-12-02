@@ -654,6 +654,286 @@ details.advanced summary {
   pointer-events: none;
 }
 
+/* ==================== Sign & Edit Studio ==================== */
+.sign-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.sign-toolbar-sep {
+  width: 1px;
+  height: 22px;
+  background: var(--border-strong);
+  margin: 0 3px;
+}
+
+.sign-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.sign-nav-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sign-nav select {
+  width: auto;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.sign-stage {
+  margin-top: 12px;
+  padding: 16px;
+  border-radius: var(--radius-sm);
+  background: #d8dee9;
+  border: 1px solid var(--border);
+  overflow: auto;
+  max-height: 74vh;
+  text-align: center;
+}
+
+@media (prefers-color-scheme: dark) {
+  .sign-stage {
+    background: #0e1420;
+  }
+}
+
+.sign-canvas-wrap {
+  position: relative;
+  display: inline-block;
+  width: 100%;
+  max-width: 760px;
+  background: #ffffff;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.24);
+  line-height: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sign-canvas-wrap.zoom-fit { max-width: 100%; }
+.sign-canvas-wrap.zoom-75 { max-width: 540px; }
+.sign-canvas-wrap.zoom-100 { max-width: 760px; }
+.sign-canvas-wrap.zoom-125 { max-width: 960px; }
+.sign-canvas-wrap.zoom-150 { max-width: 1180px; }
+
+.sign-pdf-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.sign-overlay-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: default;
+}
+
+.sign-overlay-canvas.cur-grab { cursor: grab; }
+.sign-overlay-canvas.cur-grabbing { cursor: grabbing; }
+.sign-overlay-canvas.cur-nwse { cursor: nwse-resize; }
+.sign-overlay-canvas.cur-crosshair { cursor: crosshair; }
+
+/* Signature Creator Drawer */
+.sig-drawer {
+  margin-top: 10px;
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent);
+  background: var(--surface-2);
+}
+
+.sig-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.sig-tab-btn {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sig-tab-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.sig-pad-wrap {
+  background: #ffffff;
+  border: 1.5px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  max-width: 560px;
+}
+
+.sig-pad-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.sig-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.swatch-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.swatch-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  padding: 0;
+  cursor: pointer;
+}
+
+.swatch-btn.active {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
+  border-color: transparent;
+}
+
+.sw-black { background: #111827; }
+.sw-blue { background: #1d4ed8; }
+.sw-red { background: #dc2626; }
+.sw-green { background: #15803d; }
+.sw-white { background: #ffffff; }
+
+.sig-tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.sig-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sig-chip:hover {
+  border-color: var(--accent);
+}
+
+.sig-chip img {
+  height: 22px;
+  width: auto;
+  background: #fff;
+  border-radius: 3px;
+  padding: 1px 3px;
+}
+
+/* Selected Annotation Properties Panel */
+.sign-props {
+  margin-top: 10px;
+  padding: 11px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+}
+
+.sign-props-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sign-props textarea {
+  width: 100%;
+  min-height: 48px;
+  padding: 7px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  resize: vertical;
+}
+
+.sign-props select,
+.sign-props input[type="number"] {
+  width: auto;
+  padding: 5px 8px;
+  font-size: 12.5px;
+}
+
+.sign-props input[type="number"] {
+  width: 68px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.date-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.sig-range {
+  width: 90px;
+  accent-color: var(--accent);
+}
+
+.sign-inline-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.sign-unlock-bar {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--warn);
+  background: var(--warn-bg);
+}
+
+
 .mt-10 { margin-top: 10px; }
 .mt-12 { margin-top: 12px; }
 .mt-14 { margin-top: 14px; }

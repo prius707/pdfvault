@@ -7,6 +7,7 @@ Ultra-tiny, zero-dependency **PDF 2.0 AES-256 (R=6) & Argon2id Vault** protector
 > **Zero Uploads — 100% Local:** All PDF parsing, combining, AES-256 (R=6) encryption, Argon2id (64 MiB) `.pdfvault` encryption, decryption, and CSPRNG password generation execute strictly inside your browser's WebAssembly sandbox (`docs/pdfvault.wasm`, 146 KB). Zero bytes ever leave your device.
 
 ## Highlights
+- **Sign & Edit PDFs Visually:** Draw vector signatures (mouse, trackpad, Apple Pencil/touch), type cursive/serif signatures, or upload signature images (with automatic white-background removal), plus add selectable text, one-click dates, checkmarks (`✓`), crosses (`✗`), and whiteout boxes — all rendered and stamped locally with zero uploads, keeping original PDF text sharp.
 - **PDF 2.0 AES-256 (V=5, R=6, Algorithm 2.B)** with encrypted metadata — compatible with macOS Preview, Adobe Acrobat, Chrome, Safari, Firefox, and Edge.
 - **Paranoid Vault Mode (`.pdfvault`)**: RFC 9106 **Argon2id (64 MiB RAM, 4 passes)** + **AES-256-GCM** tamper-evident authenticated container (cross-compatible between PDFVault Web and `PDFVault.exe`).
 - **Multi-PDF Combiner**: Drag-and-drop reordering, page ranges (`1-3, 5, 7-end`, reversed `3-1`), batch mode, auto-bookmarks, metadata stripping, and SHA-256 stream deduplication.

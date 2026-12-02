@@ -123,6 +123,13 @@
       const res = eng.combineAndEncrypt(inputs, msg.opts || {});
       return { info: res.info, bytes: res.bytes.buffer };
     }
+    if (cmd === 'pageBoxes') {
+      return eng.pageBoxes(new Uint8Array(msg.bytes), msg.unlockPassword || '');
+    }
+    if (cmd === 'applyEdits') {
+      const res = eng.applyEdits(new Uint8Array(msg.bytes), msg.unlockPassword || '', msg.edits || []);
+      return { info: res.info, bytes: res.bytes.buffer };
+    }
     throw new Error('Unknown command: ' + cmd);
   }
 
@@ -881,7 +888,24 @@
     $('ownerPwInput').value = '';
     $('inspectPw').value = '';
     $('decryptPw').value = '';
+    if ($('signUnlockPw')) $('signUnlockPw').value = '';
   });
+
+  window.PDFVaultApp = {
+    rpc,
+    isReady: () => state.ready,
+    switchTab,
+    bindDropzone,
+    setStatus,
+    triggerDownload,
+    stripExt,
+    formatBytes,
+    addBytesToProtectQueue: async (bytes, name) => {
+      const f = new File([bytes], name, { type: 'application/pdf' });
+      switchTab('protect');
+      await addFilesToQueue([f], '');
+    }
+  };
 
   initEngine().catch((err) => {
     $('engineStatusText').textContent = 'WASM Load Error';

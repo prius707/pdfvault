@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; form-action 'none'; base-uri 'none';">
   <meta name="referrer" content="no-referrer">
   <title>PDFVault — Local AES-256 PDF Protector &amp; Combiner</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Crect x='8' y='15' width='16' height='11' rx='2' fill='none' stroke='%23fff' stroke-width='2.4'/%3E%3Cpath d='M12 15v-3.5a4 4 0 0 1 8 0V15' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
@@ -33,6 +33,7 @@
 
     <nav class="tabs" role="tablist" aria-label="PDFVault Modes">
       <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="protect">Protect &amp; Combine</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="sign">Sign &amp; Edit</button>
       <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="inspect">Inspect Security</button>
       <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="decrypt">Unlock / Decrypt</button>
     </nav>
@@ -180,7 +181,211 @@
       </div>
     </section>
 
-    <!-- ==================== TAB 2: INSPECT SECURITY ==================== -->
+    <!-- ==================== TAB 2: SIGN & EDIT ==================== -->
+    <section id="tab-sign" class="tab-panel" role="tabpanel">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Sign &amp; Edit PDF</h2>
+            <div class="card-sub" id="signFileSub">Draw or type signatures, add text &amp; dates, checkmarks, or whiteout — stamped natively in WebAssembly with zero uploads.</div>
+          </div>
+          <div class="toolbar">
+            <button type="button" class="btn btn-sm" id="btnSignOpen">Open PDF…</button>
+          </div>
+        </div>
+
+        <input type="file" id="fileInputSign" accept=".pdf,.pdfvault,application/pdf" class="hidden">
+        <div class="dropzone" id="dropSign" tabindex="0" role="button" aria-label="Drop a PDF or .pdfvault file to sign and edit">
+          <strong>Drop a PDF (or .pdfvault) here to sign &amp; edit, or click to browse</strong>
+          <span>Existing vector text stays crisp — signatures &amp; text are embedded locally</span>
+        </div>
+
+        <div class="sign-unlock-bar hidden" id="signUnlockBar">
+          <div class="card-sub">This file is encrypted — enter its password to unlock and edit it locally:</div>
+          <div class="pw-wrap mt-10">
+            <input type="password" id="signUnlockPw" class="mono" autocomplete="off" spellcheck="false" placeholder="Enter unlock password">
+            <button type="button" class="btn btn-primary" id="btnSignUnlock">Unlock &amp; Load</button>
+          </div>
+        </div>
+
+        <div id="signWorkspace" class="hidden mt-12">
+          <div class="sign-toolbar">
+            <button type="button" class="btn btn-sm" id="btnToolSig">Signature…</button>
+            <button type="button" class="btn btn-sm" id="btnToolText">+ Text</button>
+            <button type="button" class="btn btn-sm" id="btnToolDate">+ Date</button>
+            <button type="button" class="btn btn-sm" id="btnToolCheck">+ ✓</button>
+            <button type="button" class="btn btn-sm" id="btnToolCross">+ ✗</button>
+            <button type="button" class="btn btn-sm" id="btnToolWhiteout">+ Whiteout</button>
+            <span class="sign-toolbar-sep" aria-hidden="true"></span>
+            <button type="button" class="btn btn-sm" id="btnSignUndo" disabled>Undo</button>
+            <button type="button" class="btn btn-sm btn-danger" id="btnSignClearPage" disabled>Clear Page</button>
+          </div>
+
+          <!-- Session Saved Signatures Tray (memory-only, never persisted) -->
+          <div class="sig-tray hidden" id="sigTray"></div>
+
+          <!-- Signature Creator Drawer -->
+          <div class="sig-drawer hidden" id="sigDrawer">
+            <div class="card-head">
+              <div class="sig-tabs" role="tablist">
+                <button type="button" class="sig-tab-btn active" data-sigmode="draw">Draw</button>
+                <button type="button" class="sig-tab-btn" data-sigmode="type">Type</button>
+                <button type="button" class="sig-tab-btn" data-sigmode="upload">Upload Image</button>
+              </div>
+              <button type="button" class="btn btn-sm" id="btnSigClose">Close</button>
+            </div>
+
+            <!-- Draw mode -->
+            <div id="sigModeDraw">
+              <div class="sig-pad-wrap">
+                <canvas id="sigPad" class="sig-pad-canvas" width="560" height="170"></canvas>
+              </div>
+              <div class="sig-controls">
+                <span class="sign-inline-label">Ink:</span>
+                <div class="swatch-group" id="sigDrawSwatches">
+                  <button type="button" class="swatch-btn sw-blue active" data-rgb="0x1d4ed8" title="Blue ink" aria-label="Blue ink"></button>
+                  <button type="button" class="swatch-btn sw-black" data-rgb="0x111827" title="Black ink" aria-label="Black ink"></button>
+                  <button type="button" class="swatch-btn sw-red" data-rgb="0xdc2626" title="Red ink" aria-label="Red ink"></button>
+                </div>
+                <label class="sign-inline-label" for="sigDrawWidth">Thickness</label>
+                <input type="range" id="sigDrawWidth" class="sig-range" min="1.2" max="5" step="0.2" value="2.4">
+                <button type="button" class="btn btn-sm" id="btnSigPadClear">Clear</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btnSigDrawPlace">Place Signature</button>
+              </div>
+            </div>
+
+            <!-- Type mode -->
+            <div id="sigModeType" class="hidden">
+              <div class="pw-grid">
+                <div class="field">
+                  <label for="sigTypeText">Full Name or Initials</label>
+                  <input type="text" id="sigTypeText" placeholder="Alex Morgan" spellcheck="false">
+                </div>
+                <div class="field">
+                  <label for="sigTypeStyle">Signature Style</label>
+                  <select id="sigTypeStyle">
+                    <option value="script">Flowing Script (Cursive)</option>
+                    <option value="classic">Classic Serif Italic</option>
+                    <option value="modern">Clean Executive Sans</option>
+                    <option value="formal">Formal Bold Serif</option>
+                  </select>
+                </div>
+              </div>
+              <div class="sig-pad-wrap mt-10">
+                <canvas id="sigTypePreview" class="sig-pad-canvas" width="560" height="140"></canvas>
+              </div>
+              <div class="sig-controls">
+                <span class="sign-inline-label">Ink:</span>
+                <div class="swatch-group" id="sigTypeSwatches">
+                  <button type="button" class="swatch-btn sw-blue active" data-rgb="0x1d4ed8" title="Blue ink" aria-label="Blue ink"></button>
+                  <button type="button" class="swatch-btn sw-black" data-rgb="0x111827" title="Black ink" aria-label="Black ink"></button>
+                  <button type="button" class="swatch-btn sw-red" data-rgb="0xdc2626" title="Red ink" aria-label="Red ink"></button>
+                </div>
+                <button type="button" class="btn btn-primary btn-sm" id="btnSigTypePlace">Place Typed Signature</button>
+              </div>
+            </div>
+
+            <!-- Upload Image mode -->
+            <div id="sigModeUpload" class="hidden">
+              <input type="file" id="sigUploadInput" accept="image/png,image/jpeg,image/webp" class="hidden">
+              <div class="toolbar">
+                <button type="button" class="btn btn-sm" id="btnSigUploadPick">Choose PNG / JPG…</button>
+                <label class="check">
+                  <input type="checkbox" id="sigRemoveWhite" checked>
+                  <span>Auto-remove white paper background</span>
+                </label>
+              </div>
+              <div class="sig-pad-wrap mt-10 hidden" id="sigUploadPreviewWrap">
+                <canvas id="sigUploadPreview" class="sig-pad-canvas" width="560" height="140"></canvas>
+              </div>
+              <div class="sig-controls">
+                <button type="button" class="btn btn-primary btn-sm" id="btnSigUploadPlace" disabled>Place Image Signature</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Context Properties Panel for Selected Annotation -->
+          <div class="sign-props hidden" id="signProps">
+            <div id="signPropsTextWrap" class="hidden">
+              <textarea id="propTextInput" placeholder="Type text or date…"></textarea>
+              <div class="sign-props-row mt-10">
+                <span class="sign-inline-label">Quick Date:</span>
+                <div class="date-chips" id="propDateChips"></div>
+              </div>
+              <div class="sign-props-row mt-10">
+                <select id="propFontSelect" aria-label="Font">
+                  <option value="0">Helvetica</option>
+                  <option value="1">Helvetica Bold</option>
+                  <option value="2">Times Serif</option>
+                  <option value="3">Times Bold Italic</option>
+                  <option value="5">Helvetica Italic</option>
+                  <option value="4">Courier Mono</option>
+                </select>
+                <label class="sign-inline-label" for="propFontSize">Size</label>
+                <input type="number" id="propFontSize" min="6" max="96" step="1" value="13">
+                <label class="check">
+                  <input type="checkbox" id="propHasBg">
+                  <span>White backdrop</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="sign-props-row mt-10">
+              <div class="swatch-group" id="propColorSwatches">
+                <span class="sign-inline-label">Color:</span>
+                <button type="button" class="swatch-btn sw-black" data-rgb="0x111827" title="Black" aria-label="Black"></button>
+                <button type="button" class="swatch-btn sw-blue" data-rgb="0x1d4ed8" title="Blue ink" aria-label="Blue ink"></button>
+                <button type="button" class="swatch-btn sw-red" data-rgb="0xdc2626" title="Red" aria-label="Red"></button>
+                <button type="button" class="swatch-btn sw-green" data-rgb="0x15803d" title="Green" aria-label="Green"></button>
+                <button type="button" class="swatch-btn sw-white" data-rgb="0xffffff" title="White" aria-label="White"></button>
+              </div>
+              <button type="button" class="btn btn-sm" id="btnPropDup">Duplicate</button>
+              <button type="button" class="btn btn-sm" id="btnPropAllPages" title="Copy this item to the same position on every page">All Pages</button>
+              <button type="button" class="btn btn-sm btn-danger" id="btnPropDelete">Delete</button>
+            </div>
+          </div>
+
+          <!-- Page Navigation & Zoom -->
+          <div class="sign-nav">
+            <div class="sign-nav-group">
+              <button type="button" class="btn btn-sm" id="btnPagePrev" disabled>← Prev</button>
+              <span class="mono card-sub" id="signPageLabel">Page 1 / 1</span>
+              <button type="button" class="btn btn-sm" id="btnPageNext" disabled>Next →</button>
+            </div>
+            <div class="sign-nav-group">
+              <span class="card-sub" id="signEditCount">0 edits</span>
+              <select id="signZoomSelect" aria-label="Zoom">
+                <option value="zoom-fit">Fit</option>
+                <option value="zoom-75">75%</option>
+                <option value="zoom-100" selected>100%</option>
+                <option value="zoom-125">125%</option>
+                <option value="zoom-150">150%</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Dual-Canvas Stage (Rendered PDF + Interactive Overlay) -->
+          <div class="sign-stage">
+            <div class="sign-canvas-wrap zoom-100" id="signCanvasWrap">
+              <canvas id="signPdfCanvas" class="sign-pdf-canvas" width="612" height="792"></canvas>
+              <canvas id="signOverlayCanvas" class="sign-overlay-canvas" width="612" height="792"></canvas>
+            </div>
+          </div>
+
+          <div class="action-bar mt-14">
+            <span class="card-sub">Drag to move • Drag bottom-right corner to resize • Arrow keys nudge • Delete removes</span>
+            <div class="toolbar">
+              <button type="button" class="btn" id="btnSignToProtect">Sign &amp; Protect (AES-256 / Vault) →</button>
+              <button type="button" class="btn btn-primary" id="btnSignSave">Save Signed PDF</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="status-bar" id="signStatus" role="status" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: INSPECT SECURITY ==================== -->
     <section id="tab-inspect" class="tab-panel" role="tabpanel">
       <div class="card">
         <div class="card-head">
@@ -244,5 +449,6 @@
 
   <script src="./engine.js"></script>
   <script src="./app.js"></script>
+  <script src="./sign.js"></script>
 </body>
 </html>

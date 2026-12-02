@@ -205,6 +205,98 @@
           freeStr(upw, true);
           freeStr(opw, true);
         }
+      },
+
+      pageBoxes(fileBytes, unlockPassword) {
+        const fb = allocBytes(fileBytes);
+        const ph = unlockPassword ? allocStr(unlockPassword, true) : null;
+        try {
+          const ok = ex.pv_page_boxes(fb.ptr, fb.len, ph ? ph.ptr : 0);
+          if (!ok) throw new Error(lastError());
+          return JSON.parse(readCStr(ex.pv_json_ptr()));
+        } finally {
+          ex.pv_secure_free(fb.ptr, fb.len);
+          freeStr(ph, true);
+        }
+      },
+
+      applyEdits(fileBytes, unlockPassword, edits) {
+        ex.pv_edits_reset();
+        const fb = allocBytes(fileBytes);
+        const ph = unlockPassword ? allocStr(unlockPassword, true) : null;
+        try {
+          for (const ed of (edits || [])) {
+            let ok = 1;
+            if (ed.kind === 'text') {
+              const th = allocStr(ed.text || '', false);
+              try {
+                ok = ex.pv_edits_add_text(
+                  ed.pageIndex | 0,
+                  +ed.x, +ed.y, +ed.w, +ed.h,
+                  ed.fontId | 0,
+                  +ed.fontSize || 12,
+                  (ed.rgb >>> 0),
+                  (ed.bgRgb >>> 0),
+                  ed.hasBg ? 1 : 0,
+                  th.ptr
+                );
+              } finally {
+                freeStr(th, true);
+              }
+            } else if (ed.kind === 'ink') {
+              const f32 = ed.inkXY instanceof Float32Array ? ed.inkXY : new Float32Array(ed.inkXY || []);
+              const raw = new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength);
+              const pb = allocBytes(raw);
+              try {
+                ok = ex.pv_edits_add_ink(
+                  ed.pageIndex | 0,
+                  +ed.x, +ed.y, +ed.w, +ed.h,
+                  +ed.strokeWidth || 2.2,
+                  (ed.rgb >>> 0),
+                  pb.ptr,
+                  (f32.length / 2) | 0
+                );
+              } finally {
+                ex.pv_secure_free(pb.ptr, pb.len);
+              }
+            } else if (ed.kind === 'image') {
+              const rb = allocBytes(ed.rgbData);
+              const ab = ed.alphaData && ed.alphaData.length ? allocBytes(ed.alphaData) : null;
+              try {
+                ok = ex.pv_edits_add_image(
+                  ed.pageIndex | 0,
+                  +ed.x, +ed.y, +ed.w, +ed.h,
+                  ed.imgW | 0, ed.imgH | 0,
+                  rb.ptr, rb.len,
+                  ab ? ab.ptr : 0, ab ? ab.len : 0,
+                  ed.flateCompressed ? 1 : 0
+                );
+              } finally {
+                ex.pv_secure_free(rb.ptr, rb.len);
+                if (ab) ex.pv_secure_free(ab.ptr, ab.len);
+              }
+            } else if (ed.kind === 'rect' || ed.kind === 'check' || ed.kind === 'cross') {
+              const knum = ed.kind === 'rect' ? 3 : (ed.kind === 'check' ? 4 : 5);
+              ok = ex.pv_edits_add_shape(
+                ed.pageIndex | 0, knum,
+                +ed.x, +ed.y, +ed.w, +ed.h,
+                +ed.strokeWidth || 2.0,
+                (ed.rgb >>> 0)
+              );
+            }
+            if (!ok) throw new Error(lastError());
+          }
+
+          const ok = ex.pv_apply_edits(fb.ptr, fb.len, ph ? ph.ptr : 0);
+          if (!ok) throw new Error(lastError());
+          const info = JSON.parse(readCStr(ex.pv_json_ptr()));
+          const bytes = takeOutputBytes();
+          return { info, bytes };
+        } finally {
+          ex.pv_edits_reset();
+          ex.pv_secure_free(fb.ptr, fb.len);
+          freeStr(ph, true);
+        }
       }
     };
 

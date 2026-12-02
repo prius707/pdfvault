@@ -77,6 +77,61 @@ bool pv_inspect_pdf(const uint8_t *data, size_t len, const char *test_password,
                     pv_inspect_report *out,
                     char *err_buf, size_t err_cap);
 
+/* ============================================================
+   PDF Signing & Editing (Vector Signatures, Transparent Images,
+   Selectable Text & Dates, Checkmarks, Crosses, Whiteout Boxes)
+   ============================================================ */
+typedef struct {
+    double width;   /* visual upright width in PDF points (after /Rotate & /CropBox) */
+    double height;  /* visual upright height in PDF points */
+    int rotate;     /* 0, 90, 180, 270 */
+} pv_page_box;
+
+typedef enum {
+    PV_EDIT_TEXT = 0,
+    PV_EDIT_INK,
+    PV_EDIT_IMAGE,
+    PV_EDIT_RECT,
+    PV_EDIT_CHECK,
+    PV_EDIT_CROSS
+} pv_edit_kind;
+
+typedef struct {
+    pv_edit_kind kind;
+    int page_index;       /* 0-based page index */
+    double x, y, w, h;    /* visual top-left box in PDF points (0,0 = top-left, +y down) */
+    int font_id;          /* 0=Helvetica, 1=Helvetica-Bold, 2=Times, 3=Times-BoldItalic, 4=Courier, 5=Helvetica-Oblique */
+    double font_size;     /* PDF points */
+    double stroke_width;  /* PDF points (for ink/check/cross) */
+    uint32_t rgb;         /* 0xRRGGBB foreground/ink/fill color */
+    uint32_t bg_rgb;      /* 0xRRGGBB optional background color (for text) */
+    bool has_bg;          /* draw solid bg rectangle behind text */
+    const char *text;     /* UTF-8 text (may contain \n for multi-line) */
+    /* Vector ink points (normalized 0..1 inside x,y,w,h; NaN sentinel separates strokes) */
+    const float *ink_xy;  /* pairs [x0, y0, x1, y1, ...], stroke break = [NaN, NaN] */
+    size_t ink_pairs;     /* number of (x,y) pairs */
+    /* Transparent RGBA image (RGB + optional 8-bit grayscale SMask alpha) */
+    int img_w;
+    int img_h;
+    const uint8_t *rgb_data;
+    size_t rgb_len;
+    const uint8_t *alpha_data;
+    size_t alpha_len;
+    bool flate_compressed; /* true if rgb_data & alpha_data are RFC 1950 zlib streams */
+} pv_pdf_edit;
+
+/* Query visual dimensions of every page (supports encrypted PDFs if password supplied). Caller frees *out_boxes. */
+bool pv_get_page_boxes(const uint8_t *data, size_t len, const char *password,
+                       pv_page_box **out_boxes, size_t *out_count,
+                       char *err_buf, size_t err_cap);
+
+/* Apply visual edits (signatures, text, dates, checkmarks, whiteout) while preserving original crisp PDF content. */
+bool pv_stamp_pdf(const uint8_t *data, size_t len, const char *unlock_password,
+                  const pv_pdf_edit *edits, size_t edit_count,
+                  uint8_t **out_bytes, size_t *out_len,
+                  int *out_total_pages,
+                  char *err_buf, size_t err_cap);
+
 /* Atomic write helper (writes to temp file then atomically renames). UTF-8 path on POSIX. */
 bool pv_write_file_atomic_utf8(const char *path, const uint8_t *data, size_t len,
                                char *err_buf, size_t err_cap);

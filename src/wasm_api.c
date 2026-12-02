@@ -15,7 +15,7 @@
 #endif
 
 static char g_err[512];
-static char g_json[8192];
+static char g_json[65536];
 static uint8_t *g_out_buf = NULL;
 static size_t g_out_len = 0;
 
@@ -477,6 +477,276 @@ int pv_wasm_combine_encrypt(const char *user_pw, const char *owner_pw,
     jb_raw(&j, ",\"encrypted\":"); jb_bool(&j, vault_mode ? true : res.encrypted);
     jb_raw(&j, ",\"vault\":"); jb_bool(&j, vault_mode);
     jb_raw(&j, ",\"out_len\":"); jb_int(&j, (long long)final_len);
+    jb_raw(&j, "}");
+    return 1;
+}
+
+/* ============================================================
+   Signing & Editing API (Page Boxes + Vector/Image/Text Stamps)
+   ============================================================ */
+typedef struct {
+    pv_pdf_edit e;
+    char *owned_text;
+    float *owned_ink;
+    uint8_t *owned_rgb;
+    uint8_t *owned_alpha;
+} wasm_edit_item;
+
+static wasm_edit_item *g_edits = NULL;
+static size_t g_edit_count = 0;
+static size_t g_edit_cap = 0;
+
+PV_EXPORT("pv_edits_reset")
+void pv_wasm_edits_reset(void) {
+    for (size_t i = 0; i < g_edit_count; i++) {
+        if (g_edits[i].owned_text) {
+            pv_secure_zero(g_edits[i].owned_text, strlen(g_edits[i].owned_text));
+            free(g_edits[i].owned_text);
+        }
+        if (g_edits[i].owned_ink) {
+            pv_secure_zero(g_edits[i].owned_ink, g_edits[i].e.ink_pairs * 2 * sizeof(float));
+            free(g_edits[i].owned_ink);
+        }
+        if (g_edits[i].owned_rgb) {
+            pv_secure_zero(g_edits[i].owned_rgb, g_edits[i].e.rgb_len);
+            free(g_edits[i].owned_rgb);
+        }
+        if (g_edits[i].owned_alpha) {
+            pv_secure_zero(g_edits[i].owned_alpha, g_edits[i].e.alpha_len);
+            free(g_edits[i].owned_alpha);
+        }
+    }
+    free(g_edits);
+    g_edits = NULL;
+    g_edit_count = 0;
+    g_edit_cap = 0;
+}
+
+static wasm_edit_item *alloc_edit_slot(void) {
+    if (g_edit_count == g_edit_cap) {
+        size_t ncap = g_edit_cap ? g_edit_cap * 2 : 16;
+        wasm_edit_item *arr = (wasm_edit_item *)realloc(g_edits, ncap * sizeof(*arr));
+        if (!arr) {
+            set_wasm_err("Out of memory adding edit.");
+            return NULL;
+        }
+        g_edits = arr;
+        g_edit_cap = ncap;
+    }
+    wasm_edit_item *slot = &g_edits[g_edit_count++];
+    memset(slot, 0, sizeof(*slot));
+    return slot;
+}
+
+PV_EXPORT("pv_edits_add_text")
+int pv_wasm_edits_add_text(int page_idx, double x, double y, double w, double h,
+                           int font_id, double font_size,
+                           uint32_t rgb, uint32_t bg_rgb, int has_bg,
+                           const char *text) {
+    g_err[0] = '\0';
+    if (!text || !text[0]) return 1;
+    wasm_edit_item *it = alloc_edit_slot();
+    if (!it) return 0;
+    it->owned_text = dup_str_safe(text);
+    if (!it->owned_text) { g_edit_count--; set_wasm_err("Out of memory."); return 0; }
+    it->e.kind = PV_EDIT_TEXT;
+    it->e.page_index = page_idx;
+    it->e.x = x; it->e.y = y; it->e.w = w; it->e.h = h;
+    it->e.font_id = font_id;
+    it->e.font_size = font_size;
+    it->e.rgb = rgb;
+    it->e.bg_rgb = bg_rgb;
+    it->e.has_bg = (has_bg != 0);
+    it->e.text = it->owned_text;
+    return 1;
+}
+
+PV_EXPORT("pv_edits_add_ink")
+int pv_wasm_edits_add_ink(int page_idx, double x, double y, double w, double h,
+                          double stroke_width, uint32_t rgb,
+                          const float *pts_xy, size_t pair_count) {
+    g_err[0] = '\0';
+    if (!pts_xy || pair_count == 0) return 1;
+    wasm_edit_item *it = alloc_edit_slot();
+    if (!it) return 0;
+    size_t bytes = pair_count * 2 * sizeof(float);
+    it->owned_ink = (float *)malloc(bytes);
+    if (!it->owned_ink) { g_edit_count--; set_wasm_err("Out of memory."); return 0; }
+    memcpy(it->owned_ink, pts_xy, bytes);
+    it->e.kind = PV_EDIT_INK;
+    it->e.page_index = page_idx;
+    it->e.x = x; it->e.y = y; it->e.w = w; it->e.h = h;
+    it->e.stroke_width = stroke_width;
+    it->e.rgb = rgb;
+    it->e.ink_xy = it->owned_ink;
+    it->e.ink_pairs = pair_count;
+    return 1;
+}
+
+PV_EXPORT("pv_edits_add_image")
+int pv_wasm_edits_add_image(int page_idx, double x, double y, double w, double h,
+                            int img_w, int img_h,
+                            const uint8_t *rgb_data, size_t rgb_len,
+                            const uint8_t *alpha_data, size_t alpha_len,
+                            int flate_compressed) {
+    g_err[0] = '\0';
+    if (!rgb_data || rgb_len == 0 || img_w <= 0 || img_h <= 0) {
+        set_wasm_err("Invalid signature image buffer.");
+        return 0;
+    }
+    wasm_edit_item *it = alloc_edit_slot();
+    if (!it) return 0;
+    it->owned_rgb = (uint8_t *)malloc(rgb_len);
+    if (!it->owned_rgb) { g_edit_count--; set_wasm_err("Out of memory."); return 0; }
+    memcpy(it->owned_rgb, rgb_data, rgb_len);
+
+    if (alpha_data && alpha_len > 0) {
+        it->owned_alpha = (uint8_t *)malloc(alpha_len);
+        if (!it->owned_alpha) {
+            free(it->owned_rgb);
+            it->owned_rgb = NULL;
+            g_edit_count--;
+            set_wasm_err("Out of memory.");
+            return 0;
+        }
+        memcpy(it->owned_alpha, alpha_data, alpha_len);
+    }
+
+    it->e.kind = PV_EDIT_IMAGE;
+    it->e.page_index = page_idx;
+    it->e.x = x; it->e.y = y; it->e.w = w; it->e.h = h;
+    it->e.img_w = img_w;
+    it->e.img_h = img_h;
+    it->e.rgb_data = it->owned_rgb;
+    it->e.rgb_len = rgb_len;
+    it->e.alpha_data = it->owned_alpha;
+    it->e.alpha_len = it->owned_alpha ? alpha_len : 0;
+    it->e.flate_compressed = (flate_compressed != 0);
+    return 1;
+}
+
+PV_EXPORT("pv_edits_add_shape")
+int pv_wasm_edits_add_shape(int page_idx, int kind,
+                            double x, double y, double w, double h,
+                            double stroke_width, uint32_t rgb) {
+    g_err[0] = '\0';
+    if (kind != PV_EDIT_RECT && kind != PV_EDIT_CHECK && kind != PV_EDIT_CROSS) {
+        set_wasm_err("Unknown shape kind.");
+        return 0;
+    }
+    wasm_edit_item *it = alloc_edit_slot();
+    if (!it) return 0;
+    it->e.kind = (pv_edit_kind)kind;
+    it->e.page_index = page_idx;
+    it->e.x = x; it->e.y = y; it->e.w = w; it->e.h = h;
+    it->e.stroke_width = stroke_width;
+    it->e.rgb = rgb;
+    return 1;
+}
+
+PV_EXPORT("pv_page_boxes")
+int pv_wasm_page_boxes(const uint8_t *data, size_t len, const char *unlock_pw) {
+    g_err[0] = '\0';
+    if (!data || len == 0) { set_wasm_err("Empty input file."); return 0; }
+
+    const uint8_t *pdf_data = data;
+    size_t pdf_len = len;
+    uint8_t *unvault = NULL;
+    if (pv_is_vault_file(data, len)) {
+        if (!unlock_pw || !unlock_pw[0]) {
+            set_wasm_err("Vault file requires its password.");
+            return 0;
+        }
+        if (!pv_vault_decrypt(data, len, unlock_pw, &unvault, &pdf_len, g_err, sizeof(g_err))) {
+            return 0;
+        }
+        pdf_data = unvault;
+    }
+
+    pv_page_box *boxes = NULL;
+    size_t count = 0;
+    bool ok = pv_get_page_boxes(pdf_data, pdf_len, unlock_pw, &boxes, &count, g_err, sizeof(g_err));
+    if (unvault) { pv_secure_zero(unvault, pdf_len); free(unvault); }
+    if (!ok) return 0;
+
+    jbuf j;
+    jb_init(&j, g_json, sizeof(g_json));
+    jb_raw(&j, "[");
+    for (size_t i = 0; i < count; i++) {
+        char tmp[96];
+        if (i > 0) jb_raw(&j, ",");
+        snprintf(tmp, sizeof(tmp), "{\"w\":%.2f,\"h\":%.2f,\"rot\":%d}",
+                 boxes[i].width, boxes[i].height, boxes[i].rotate);
+        jb_raw(&j, tmp);
+    }
+    jb_raw(&j, "]");
+    free(boxes);
+    return 1;
+}
+
+PV_EXPORT("pv_apply_edits")
+int pv_wasm_apply_edits(const uint8_t *data, size_t len, const char *unlock_pw) {
+    g_err[0] = '\0';
+    pv_wasm_out_clear();
+
+    if (!data || len == 0) {
+        pv_wasm_edits_reset();
+        set_wasm_err("Empty input file.");
+        return 0;
+    }
+
+    const uint8_t *pdf_data = data;
+    size_t pdf_len = len;
+    uint8_t *unvault = NULL;
+    if (pv_is_vault_file(data, len)) {
+        if (!unlock_pw || !unlock_pw[0]) {
+            pv_wasm_edits_reset();
+            set_wasm_err("Vault file requires its password.");
+            return 0;
+        }
+        if (!pv_vault_decrypt(data, len, unlock_pw, &unvault, &pdf_len, g_err, sizeof(g_err))) {
+            pv_wasm_edits_reset();
+            return 0;
+        }
+        pdf_data = unvault;
+    }
+
+    pv_pdf_edit *arr = NULL;
+    size_t n = g_edit_count;
+    if (n > 0) {
+        arr = (pv_pdf_edit *)calloc(n, sizeof(pv_pdf_edit));
+        if (!arr) {
+            if (unvault) { pv_secure_zero(unvault, pdf_len); free(unvault); }
+            pv_wasm_edits_reset();
+            set_wasm_err("Out of memory.");
+            return 0;
+        }
+        for (size_t i = 0; i < n; i++) arr[i] = g_edits[i].e;
+    }
+
+    uint8_t *out_bytes = NULL;
+    size_t out_len = 0;
+    int total_pages = 0;
+    bool ok = pv_stamp_pdf(pdf_data, pdf_len, unlock_pw, arr, n,
+                           &out_bytes, &out_len, &total_pages, g_err, sizeof(g_err));
+
+    free(arr);
+    if (unvault) { pv_secure_zero(unvault, pdf_len); free(unvault); }
+    pv_wasm_edits_reset();
+
+    if (!ok) {
+        if (out_bytes) { pv_secure_zero(out_bytes, out_len); free(out_bytes); }
+        return 0;
+    }
+
+    g_out_buf = out_bytes;
+    g_out_len = out_len;
+
+    jbuf j;
+    jb_init(&j, g_json, sizeof(g_json));
+    jb_raw(&j, "{\"total_pages\":"); jb_int(&j, total_pages);
+    jb_raw(&j, ",\"applied_edits\":"); jb_int(&j, (long long)n);
+    jb_raw(&j, ",\"out_len\":"); jb_int(&j, (long long)out_len);
     jb_raw(&j, "}");
     return 1;
 }

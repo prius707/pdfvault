@@ -1,4 +1,6 @@
 #include <ctype.h>
+#include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2227,6 +2229,599 @@ bool pv_inspect_pdf(const uint8_t *data, size_t len, const char *test_password,
 
     parsed_pdf_free(&doc);
     return true;
+}
+
+/* ============================================================
+   Public API: PDF Signing & Editing (Page Boxes + Stamping)
+   ============================================================ */
+static bool pdf_obj_to_double(const pdf_obj *o, double *out) {
+    if (!o) return false;
+    if (o->type == OBJ_INT) { *out = (double)o->v.i; return true; }
+    if (o->type == OBJ_REAL && o->v.str) { *out = strtod(o->v.str, NULL); return true; }
+    return false;
+}
+
+static void extract_page_geom(parsed_pdf *doc, const page_node *pn,
+                              double *bx0, double *by0, double *bx1, double *by1,
+                              int *out_rot, double *out_vw, double *out_vh) {
+    double x0 = 0.0, y0 = 0.0, x1 = 612.0, y1 = 792.0;
+
+    pdf_obj *box_raw = dict_get(pn->dict, "CropBox");
+    if (!box_raw) box_raw = pn->inh_cropbox;
+    if (!box_raw) box_raw = dict_get(pn->dict, "MediaBox");
+    if (!box_raw) box_raw = pn->inh_mediabox;
+
+    pdf_obj *box = doc_resolve(doc, box_raw, 0);
+    if (box && box->type == OBJ_ARRAY && box->v.arr.len >= 4) {
+        double a, b, c, d;
+        if (pdf_obj_to_double(doc_resolve(doc, box->v.arr.items[0], 0), &a) &&
+            pdf_obj_to_double(doc_resolve(doc, box->v.arr.items[1], 0), &b) &&
+            pdf_obj_to_double(doc_resolve(doc, box->v.arr.items[2], 0), &c) &&
+            pdf_obj_to_double(doc_resolve(doc, box->v.arr.items[3], 0), &d)) {
+            if (a > c) { double t = a; a = c; c = t; }
+            if (b > d) { double t = b; b = d; d = t; }
+            if (c - a > 1.0 && d - b > 1.0) {
+                x0 = a; y0 = b; x1 = c; y1 = d;
+            }
+        }
+    }
+
+    int rot = 0;
+    pdf_obj *rot_raw = dict_get(pn->dict, "Rotate");
+    if (!rot_raw) rot_raw = pn->inh_rotate;
+    pdf_obj *rot_obj = doc_resolve(doc, rot_raw, 0);
+    if (rot_obj && rot_obj->type == OBJ_INT) {
+        rot = (int)(((rot_obj->v.i % 360) + 360) % 360);
+        if (rot != 90 && rot != 180 && rot != 270) rot = 0;
+    }
+
+    double bw = x1 - x0;
+    double bh = y1 - y0;
+    *bx0 = x0; *by0 = y0; *bx1 = x1; *by1 = y1;
+    *out_rot = rot;
+    if (rot == 90 || rot == 270) {
+        *out_vw = bh;
+        *out_vh = bw;
+    } else {
+        *out_vw = bw;
+        *out_vh = bh;
+    }
+}
+
+bool pv_get_page_boxes(const uint8_t *data, size_t len, const char *password,
+                       pv_page_box **out_boxes, size_t *out_count,
+                       char *err_buf, size_t err_cap) {
+    *out_boxes = NULL;
+    *out_count = 0;
+
+    parsed_pdf doc;
+    if (!parse_pdf_doc(data, len, &doc, err_buf, err_cap)) return false;
+
+    if (dict_get(doc.trailer, "Encrypt")) {
+        if (!password || !password[0]) {
+            set_err(err_buf, err_cap, "PDF is password-protected. Provide its unlock password.");
+            parsed_pdf_free(&doc);
+            return false;
+        }
+        if (!setup_doc_decryption(&doc, password, NULL, err_buf, err_cap)) {
+            parsed_pdf_free(&doc);
+            return false;
+        }
+    }
+
+    pdf_obj *root = doc_resolve(&doc, dict_get(doc.trailer, "Root"), 0);
+    pdf_obj *pages_ref = (root && root->type == OBJ_DICT) ? dict_get(root, "Pages") : NULL;
+    if (!pages_ref || pages_ref->type != OBJ_REF) {
+        set_err(err_buf, err_cap, "PDF has a missing or invalid /Pages tree.");
+        parsed_pdf_free(&doc);
+        return false;
+    }
+
+    page_list plist = {0};
+    uint8_t *vis = (uint8_t *)calloc(doc.xref_cap ? doc.xref_cap : 1, 1);
+    if (!vis || !collect_pages(&doc, pages_ref->v.ref.num, NULL, NULL, NULL, NULL, &plist, vis, 0) || plist.len == 0) {
+        set_err(err_buf, err_cap, "PDF contains 0 readable pages.");
+        free(vis);
+        free(plist.items);
+        parsed_pdf_free(&doc);
+        return false;
+    }
+    free(vis);
+
+    pv_page_box *boxes = (pv_page_box *)calloc(plist.len, sizeof(pv_page_box));
+    if (!boxes) {
+        free(plist.items);
+        parsed_pdf_free(&doc);
+        set_err(err_buf, err_cap, "Out of memory.");
+        return false;
+    }
+
+    for (size_t i = 0; i < plist.len; i++) {
+        double x0, y0, x1, y1, vw, vh;
+        int rot;
+        extract_page_geom(&doc, &plist.items[i], &x0, &y0, &x1, &y1, &rot, &vw, &vh);
+        boxes[i].width = vw;
+        boxes[i].height = vh;
+        boxes[i].rotate = rot;
+    }
+
+    *out_boxes = boxes;
+    *out_count = plist.len;
+    free(plist.items);
+    parsed_pdf_free(&doc);
+    return true;
+}
+
+static pdf_obj *shallow_clone_dict(pv_arena *a, const pdf_obj *src) {
+    pdf_obj *nd = obj_dict(a);
+    if (!nd || !src || src->type != OBJ_DICT) return nd;
+    for (size_t i = 0; i < src->v.dict.len; i++) {
+        dict_set(a, nd, src->v.dict.items[i].key, src->v.dict.items[i].val);
+    }
+    return nd;
+}
+
+static pdf_obj *make_stream_obj(pv_arena *a, pdf_obj *dict, const uint8_t *bytes, size_t len) {
+    pdf_obj *ns = (pdf_obj *)arena_calloc(a, sizeof(pdf_obj));
+    if (!ns) return NULL;
+    ns->type = OBJ_STREAM;
+    ns->v.stm.dict = dict;
+    ns->v.stm.data = arena_memdup(a, bytes, len);
+    ns->v.stm.len = len;
+    dict_set(a, dict, "Length", obj_int(a, (int64_t)len));
+    return ns;
+}
+
+static void bb_printf(bytebuf *bb, const char *fmt, ...) {
+    char tmp[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        size_t take = (size_t)n < sizeof(tmp) ? (size_t)n : sizeof(tmp) - 1;
+        bb_append(bb, tmp, take);
+    }
+}
+
+static void append_winansi_pdf_string(bytebuf *bb, const char *s, size_t len) {
+    bb_putc(bb, '(');
+    size_t i = 0;
+    while (i < len) {
+        uint32_t cp = 0;
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x80) {
+            cp = c;
+            i += 1;
+        } else if ((c & 0xe0) == 0xc0 && i + 1 < len) {
+            cp = ((uint32_t)(c & 0x1f) << 6) | ((uint32_t)s[i + 1] & 0x3f);
+            i += 2;
+        } else if ((c & 0xf0) == 0xe0 && i + 2 < len) {
+            cp = ((uint32_t)(c & 0x0f) << 12) | (((uint32_t)s[i + 1] & 0x3f) << 6) | ((uint32_t)s[i + 2] & 0x3f);
+            i += 3;
+        } else if ((c & 0xf8) == 0xf0 && i + 3 < len) {
+            cp = '?';
+            i += 4;
+        } else {
+            cp = '?';
+            i += 1;
+        }
+
+        uint8_t b = '?';
+        if (cp >= 0x20 && cp <= 0x7e) b = (uint8_t)cp;
+        else if (cp >= 0xa0 && cp <= 0xff) b = (uint8_t)cp;
+        else if (cp == 0x20ac) b = 0x80; /* € */
+        else if (cp == 0x2018) b = 0x91; /* ‘ */
+        else if (cp == 0x2019) b = 0x92; /* ’ */
+        else if (cp == 0x201c) b = 0x93; /* “ */
+        else if (cp == 0x201d) b = 0x94; /* ” */
+        else if (cp == 0x2022) b = 0x95; /* • */
+        else if (cp == 0x2013) b = 0x96; /* – */
+        else if (cp == 0x2014) b = 0x97; /* — */
+        else if (cp == 0x2122) b = 0x99; /* ™ */
+        else if (cp == '\t') b = ' ';
+        else if (cp < 0x20) continue;
+
+        if (b == '(' || b == ')' || b == '\\') {
+            bb_putc(bb, '\\');
+            bb_putc(bb, b);
+        } else if (b >= 0x80) {
+            bb_printf(bb, "\\%03o", (unsigned)b);
+        } else {
+            bb_putc(bb, b);
+        }
+    }
+    bb_putc(bb, ')');
+}
+
+static void emit_rgb_fill(bytebuf *bb, uint32_t rgb) {
+    double r = ((rgb >> 16) & 0xff) / 255.0;
+    double g = ((rgb >> 8) & 0xff) / 255.0;
+    double b = (rgb & 0xff) / 255.0;
+    bb_printf(bb, "%.4f %.4f %.4f rg\n", r, g, b);
+}
+
+static void emit_rgb_stroke(bytebuf *bb, uint32_t rgb) {
+    double r = ((rgb >> 16) & 0xff) / 255.0;
+    double g = ((rgb >> 8) & 0xff) / 255.0;
+    double b = (rgb & 0xff) / 255.0;
+    bb_printf(bb, "%.4f %.4f %.4f RG\n", r, g, b);
+}
+
+static void emit_ink_stroke(bytebuf *bb, const float *pts, size_t count,
+                            double x, double y, double w, double h, double vh) {
+    if (count == 0) return;
+    double x0 = x + (double)pts[0] * w;
+    double y0 = vh - (y + (double)pts[1] * h);
+    if (count == 1) {
+        bb_printf(bb, "%.2f %.2f m %.2f %.2f l S\n", x0, y0, x0 + 0.15, y0);
+        return;
+    }
+    if (count == 2) {
+        double x1 = x + (double)pts[2] * w;
+        double y1 = vh - (y + (double)pts[3] * h);
+        bb_printf(bb, "%.2f %.2f m %.2f %.2f l S\n", x0, y0, x1, y1);
+        return;
+    }
+    bb_printf(bb, "%.2f %.2f m\n", x0, y0);
+    double curx = x0, cury = y0;
+    for (size_t i = 1; i + 1 < count; i++) {
+        double px = x + (double)pts[i * 2] * w;
+        double py = vh - (y + (double)pts[i * 2 + 1] * h);
+        double nx = x + (double)pts[(i + 1) * 2] * w;
+        double ny = vh - (y + (double)pts[(i + 1) * 2 + 1] * h);
+        double mx = 0.5 * (px + nx);
+        double my = 0.5 * (py + ny);
+        /* Convert quadratic Bezier (cur, p, m) into exact cubic Bezier */
+        double c1x = curx + (2.0 / 3.0) * (px - curx);
+        double c1y = cury + (2.0 / 3.0) * (py - cury);
+        double c2x = mx + (2.0 / 3.0) * (px - mx);
+        double c2y = my + (2.0 / 3.0) * (py - my);
+        bb_printf(bb, "%.2f %.2f %.2f %.2f %.2f %.2f c\n", c1x, c1y, c2x, c2y, mx, my);
+        curx = mx;
+        cury = my;
+    }
+    double lx = x + (double)pts[(count - 1) * 2] * w;
+    double ly = vh - (y + (double)pts[(count - 1) * 2 + 1] * h);
+    bb_printf(bb, "%.2f %.2f l S\n", lx, ly);
+}
+
+bool pv_stamp_pdf(const uint8_t *data, size_t len, const char *unlock_password,
+                  const pv_pdf_edit *edits, size_t edit_count,
+                  uint8_t **out_bytes, size_t *out_len,
+                  int *out_total_pages,
+                  char *err_buf, size_t err_cap) {
+    *out_bytes = NULL;
+    *out_len = 0;
+    if (out_total_pages) *out_total_pages = 0;
+
+    parsed_pdf doc;
+    if (!parse_pdf_doc(data, len, &doc, err_buf, err_cap)) return false;
+
+    if (dict_get(doc.trailer, "Encrypt")) {
+        if (!unlock_password || !unlock_password[0]) {
+            set_err(err_buf, err_cap, "PDF is password-protected. Provide its unlock password.");
+            parsed_pdf_free(&doc);
+            return false;
+        }
+        if (!setup_doc_decryption(&doc, unlock_password, NULL, err_buf, err_cap)) {
+            parsed_pdf_free(&doc);
+            return false;
+        }
+    }
+
+    pdf_obj *root = doc_resolve(&doc, dict_get(doc.trailer, "Root"), 0);
+    pdf_obj *pages_ref = (root && root->type == OBJ_DICT) ? dict_get(root, "Pages") : NULL;
+    if (!pages_ref || pages_ref->type != OBJ_REF) {
+        set_err(err_buf, err_cap, "PDF has a missing or invalid /Pages tree.");
+        parsed_pdf_free(&doc);
+        return false;
+    }
+
+    page_list plist = {0};
+    uint8_t *vis = (uint8_t *)calloc(doc.xref_cap ? doc.xref_cap : 1, 1);
+    if (!vis || !collect_pages(&doc, pages_ref->v.ref.num, NULL, NULL, NULL, NULL, &plist, vis, 0) || plist.len == 0) {
+        set_err(err_buf, err_cap, "PDF contains 0 readable pages.");
+        free(vis);
+        free(plist.items);
+        parsed_pdf_free(&doc);
+        return false;
+    }
+    free(vis);
+
+    writer_doc wdoc;
+    wdoc_init(&wdoc, false);
+    int base_cap = doc.xref_cap > 0 ? (int)doc.xref_cap : 1;
+    wdoc.next_id = base_cap;
+    wdoc.objs = (pdf_obj **)calloc((size_t)base_cap, sizeof(pdf_obj *));
+    wdoc.cap = base_cap;
+    if (!wdoc.objs) {
+        free(plist.items);
+        wdoc_free(&wdoc);
+        parsed_pdf_free(&doc);
+        set_err(err_buf, err_cap, "Out of memory.");
+        return false;
+    }
+
+    int enc_num = doc.dec.encrypt_obj_num;
+    for (size_t num = 1; num < doc.xref_cap; num++) {
+        if (!doc.xref_present[num] || doc.xref[num].typ == 0 || (int)num == enc_num) continue;
+        pdf_obj *o = doc_get_object(&doc, (int)num, 0);
+        if (!o) continue;
+        if (o->type == OBJ_STREAM) {
+            const char *t = dict_get_name(o->v.stm.dict, "Type");
+            if (t && (strcmp(t, "XRef") == 0 || strcmp(t, "ObjStm") == 0)) continue;
+        }
+        wdoc.objs[num] = o;
+    }
+
+    static const char *const BASE_FONTS[6] = {
+        "Helvetica",
+        "Helvetica-Bold",
+        "Times-Roman",
+        "Times-BoldItalic",
+        "Courier",
+        "Helvetica-Oblique"
+    };
+    int font_ids[6] = {0, 0, 0, 0, 0, 0};
+    int q_stream_id = 0;
+
+    for (size_t pi = 0; pi < plist.len; pi++) {
+        bool page_has_edits = false;
+        for (size_t ei = 0; ei < edit_count; ei++) {
+            if (edits[ei].page_index == (int)pi) { page_has_edits = true; break; }
+        }
+        if (!page_has_edits) continue;
+
+        page_node *pn = &plist.items[pi];
+        double bx0, by0, bx1, by1, vw, vh;
+        int rot;
+        extract_page_geom(&doc, pn, &bx0, &by0, &bx1, &by1, &rot, &vw, &vh);
+
+        /* Prepare page clone & merged /Resources */
+        pdf_obj *pdict = shallow_clone_dict(&wdoc.arena, pn->dict);
+        pdf_obj *orig_res_raw = dict_get(pn->dict, "Resources");
+        if (!orig_res_raw) orig_res_raw = pn->inh_resources;
+        pdf_obj *orig_res = doc_resolve(&doc, orig_res_raw, 0);
+        pdf_obj *res_dict = (orig_res && orig_res->type == OBJ_DICT)
+            ? shallow_clone_dict(&wdoc.arena, orig_res)
+            : obj_dict(&wdoc.arena);
+
+        pdf_obj *orig_fonts = doc_resolve(&doc, dict_get(res_dict, "Font"), 0);
+        pdf_obj *fonts_dict = (orig_fonts && orig_fonts->type == OBJ_DICT)
+            ? shallow_clone_dict(&wdoc.arena, orig_fonts)
+            : obj_dict(&wdoc.arena);
+        bool touched_fonts = false;
+
+        pdf_obj *orig_xobjs = doc_resolve(&doc, dict_get(res_dict, "XObject"), 0);
+        pdf_obj *xobjs_dict = (orig_xobjs && orig_xobjs->type == OBJ_DICT)
+            ? shallow_clone_dict(&wdoc.arena, orig_xobjs)
+            : obj_dict(&wdoc.arena);
+        bool touched_xobjs = false;
+
+        /* Check if page already has /Contents so we know whether to prefix with Q */
+        pdf_obj *orig_contents = dict_get(pn->dict, "Contents");
+        bool has_orig_contents = (orig_contents != NULL);
+
+        bytebuf ov = {0};
+        if (has_orig_contents) bb_puts(&ov, "Q\n");
+        bb_puts(&ov, "q\n");
+
+        /* Transform from visual-upright coordinates (0..vw, 0..vh, origin visual bottom-left) to PDF space */
+        if (rot == 0) {
+            bb_printf(&ov, "1 0 0 1 %.3f %.3f cm\n", bx0, by0);
+        } else if (rot == 90) {
+            bb_printf(&ov, "0 1 -1 0 %.3f %.3f cm\n", bx1, by0);
+        } else if (rot == 180) {
+            bb_printf(&ov, "-1 0 0 -1 %.3f %.3f cm\n", bx1, by1);
+        } else { /* 270 */
+            bb_printf(&ov, "0 -1 1 0 %.3f %.3f cm\n", bx0, by1);
+        }
+
+        int img_seq = 0;
+        for (size_t ei = 0; ei < edit_count; ei++) {
+            const pv_pdf_edit *e = &edits[ei];
+            if (e->page_index != (int)pi) continue;
+
+            if (e->kind == PV_EDIT_RECT) {
+                bb_puts(&ov, "q\n");
+                emit_rgb_fill(&ov, e->rgb);
+                bb_printf(&ov, "%.2f %.2f %.2f %.2f re f\n", e->x, vh - (e->y + e->h), e->w, e->h);
+                bb_puts(&ov, "Q\n");
+            } else if (e->kind == PV_EDIT_CHECK) {
+                double sw = e->stroke_width > 0.2 ? e->stroke_width : (e->h * 0.14);
+                if (sw < 1.2) sw = 1.2;
+                bb_puts(&ov, "q\n1 J 1 j\n");
+                bb_printf(&ov, "%.2f w\n", sw);
+                emit_rgb_stroke(&ov, e->rgb);
+                double p1x = e->x + e->w * 0.14, p1y = vh - (e->y + e->h * 0.54);
+                double p2x = e->x + e->w * 0.40, p2y = vh - (e->y + e->h * 0.80);
+                double p3x = e->x + e->w * 0.86, p3y = vh - (e->y + e->h * 0.22);
+                bb_printf(&ov, "%.2f %.2f m %.2f %.2f l %.2f %.2f l S\nQ\n", p1x, p1y, p2x, p2y, p3x, p3y);
+            } else if (e->kind == PV_EDIT_CROSS) {
+                double sw = e->stroke_width > 0.2 ? e->stroke_width : (e->h * 0.14);
+                if (sw < 1.2) sw = 1.2;
+                bb_puts(&ov, "q\n1 J 1 j\n");
+                bb_printf(&ov, "%.2f w\n", sw);
+                emit_rgb_stroke(&ov, e->rgb);
+                double ax = e->x + e->w * 0.18, bx = e->x + e->w * 0.82;
+                double ay = vh - (e->y + e->h * 0.18), by = vh - (e->y + e->h * 0.82);
+                bb_printf(&ov, "%.2f %.2f m %.2f %.2f l S\n%.2f %.2f m %.2f %.2f l S\nQ\n",
+                          ax, ay, bx, by, bx, ay, ax, by);
+            } else if (e->kind == PV_EDIT_INK) {
+                if (!e->ink_xy || e->ink_pairs == 0) continue;
+                double sw = e->stroke_width > 0.2 ? e->stroke_width : 2.2;
+                bb_puts(&ov, "q\n1 J 1 j\n");
+                bb_printf(&ov, "%.2f w\n", sw);
+                emit_rgb_stroke(&ov, e->rgb);
+                size_t seg_start = 0;
+                for (size_t k = 0; k <= e->ink_pairs; k++) {
+                    bool is_sep = (k == e->ink_pairs) ||
+                                  isnan(e->ink_xy[k * 2]) || isnan(e->ink_xy[k * 2 + 1]);
+                    if (is_sep) {
+                        if (k > seg_start) {
+                            emit_ink_stroke(&ov, e->ink_xy + seg_start * 2, k - seg_start,
+                                            e->x, e->y, e->w, e->h, vh);
+                        }
+                        seg_start = k + 1;
+                    }
+                }
+                bb_puts(&ov, "Q\n");
+            } else if (e->kind == PV_EDIT_TEXT) {
+                if (!e->text || !e->text[0]) continue;
+                int fid = e->font_id;
+                if (fid < 0 || fid >= 6) fid = 0;
+                if (font_ids[fid] == 0) {
+                    int nid = wdoc_alloc(&wdoc);
+                    if (nid > 0) {
+                        pdf_obj *fd = obj_dict(&wdoc.arena);
+                        dict_set(&wdoc.arena, fd, "Type", obj_name_c(&wdoc.arena, "Font"));
+                        dict_set(&wdoc.arena, fd, "Subtype", obj_name_c(&wdoc.arena, "Type1"));
+                        dict_set(&wdoc.arena, fd, "BaseFont", obj_name_c(&wdoc.arena, BASE_FONTS[fid]));
+                        dict_set(&wdoc.arena, fd, "Encoding", obj_name_c(&wdoc.arena, "WinAnsiEncoding"));
+                        wdoc.objs[nid] = fd;
+                        font_ids[fid] = nid;
+                    }
+                }
+                if (font_ids[fid] > 0) {
+                    char fname[16];
+                    snprintf(fname, sizeof(fname), "PVF%d", fid);
+                    dict_set(&wdoc.arena, fonts_dict, fname, obj_ref(&wdoc.arena, font_ids[fid], 0));
+                    touched_fonts = true;
+
+                    double fs = e->font_size;
+                    if (fs < 4.0) fs = 12.0;
+                    if (fs > 200.0) fs = 200.0;
+                    double lh = fs * 1.25;
+
+                    bb_puts(&ov, "q\n");
+                    if (e->has_bg) {
+                        emit_rgb_fill(&ov, e->bg_rgb);
+                        bb_printf(&ov, "%.2f %.2f %.2f %.2f re f\n",
+                                  e->x, vh - (e->y + e->h), e->w, e->h);
+                    }
+                    emit_rgb_fill(&ov, e->rgb);
+
+                    const char *p = e->text;
+                    int line_idx = 0;
+                    double base_uy = vh - e->y - fs * 0.85;
+                    while (*p) {
+                        const char *nl = strchr(p, '\n');
+                        size_t llen = nl ? (size_t)(nl - p) : strlen(p);
+                        if (llen > 0 && p[llen - 1] == '\r') llen--;
+                        if (llen > 0) {
+                            double uy = base_uy - (double)line_idx * lh;
+                            bb_printf(&ov, "BT /%s %.2f Tf 1 0 0 1 %.2f %.2f Tm ",
+                                      fname, fs, e->x, uy);
+                            append_winansi_pdf_string(&ov, p, llen);
+                            bb_puts(&ov, " Tj ET\n");
+                        }
+                        line_idx++;
+                        if (!nl) break;
+                        p = nl + 1;
+                    }
+                    bb_puts(&ov, "Q\n");
+                }
+            } else if (e->kind == PV_EDIT_IMAGE) {
+                if (!e->rgb_data || e->rgb_len == 0 || e->img_w <= 0 || e->img_h <= 0) continue;
+
+                int smask_id = 0;
+                if (e->alpha_data && e->alpha_len > 0) {
+                    smask_id = wdoc_alloc(&wdoc);
+                    if (smask_id > 0) {
+                        pdf_obj *sd = obj_dict(&wdoc.arena);
+                        dict_set(&wdoc.arena, sd, "Type", obj_name_c(&wdoc.arena, "XObject"));
+                        dict_set(&wdoc.arena, sd, "Subtype", obj_name_c(&wdoc.arena, "Image"));
+                        dict_set(&wdoc.arena, sd, "Width", obj_int(&wdoc.arena, e->img_w));
+                        dict_set(&wdoc.arena, sd, "Height", obj_int(&wdoc.arena, e->img_h));
+                        dict_set(&wdoc.arena, sd, "ColorSpace", obj_name_c(&wdoc.arena, "DeviceGray"));
+                        dict_set(&wdoc.arena, sd, "BitsPerComponent", obj_int(&wdoc.arena, 8));
+                        if (e->flate_compressed)
+                            dict_set(&wdoc.arena, sd, "Filter", obj_name_c(&wdoc.arena, "FlateDecode"));
+                        wdoc.objs[smask_id] = make_stream_obj(&wdoc.arena, sd, e->alpha_data, e->alpha_len);
+                    }
+                }
+
+                int img_id = wdoc_alloc(&wdoc);
+                if (img_id > 0) {
+                    pdf_obj *idict = obj_dict(&wdoc.arena);
+                    dict_set(&wdoc.arena, idict, "Type", obj_name_c(&wdoc.arena, "XObject"));
+                    dict_set(&wdoc.arena, idict, "Subtype", obj_name_c(&wdoc.arena, "Image"));
+                    dict_set(&wdoc.arena, idict, "Width", obj_int(&wdoc.arena, e->img_w));
+                    dict_set(&wdoc.arena, idict, "Height", obj_int(&wdoc.arena, e->img_h));
+                    dict_set(&wdoc.arena, idict, "ColorSpace", obj_name_c(&wdoc.arena, "DeviceRGB"));
+                    dict_set(&wdoc.arena, idict, "BitsPerComponent", obj_int(&wdoc.arena, 8));
+                    if (smask_id > 0)
+                        dict_set(&wdoc.arena, idict, "SMask", obj_ref(&wdoc.arena, smask_id, 0));
+                    if (e->flate_compressed)
+                        dict_set(&wdoc.arena, idict, "Filter", obj_name_c(&wdoc.arena, "FlateDecode"));
+                    wdoc.objs[img_id] = make_stream_obj(&wdoc.arena, idict, e->rgb_data, e->rgb_len);
+
+                    char xname[24];
+                    snprintf(xname, sizeof(xname), "PVImg%d", img_seq++);
+                    dict_set(&wdoc.arena, xobjs_dict, xname, obj_ref(&wdoc.arena, img_id, 0));
+                    touched_xobjs = true;
+
+                    bb_printf(&ov, "q %.2f 0 0 %.2f %.2f %.2f cm /%s Do Q\n",
+                              e->w, e->h, e->x, vh - (e->y + e->h), xname);
+                }
+            }
+        }
+
+        bb_puts(&ov, "Q\n");
+
+        /* Allocate overlay content stream */
+        int ov_id = wdoc_alloc(&wdoc);
+        if (ov_id > 0) {
+            pdf_obj *ov_dict = obj_dict(&wdoc.arena);
+            wdoc.objs[ov_id] = make_stream_obj(&wdoc.arena, ov_dict, ov.data, ov.len);
+        }
+        free(ov.data);
+
+        if (has_orig_contents) {
+            if (q_stream_id == 0) {
+                q_stream_id = wdoc_alloc(&wdoc);
+                if (q_stream_id > 0) {
+                    const uint8_t q_bytes[2] = { 'q', '\n' };
+                    wdoc.objs[q_stream_id] = make_stream_obj(&wdoc.arena, obj_dict(&wdoc.arena), q_bytes, 2);
+                }
+            }
+            pdf_obj *carr = obj_array(&wdoc.arena);
+            if (q_stream_id > 0) arr_push(&wdoc.arena, carr, obj_ref(&wdoc.arena, q_stream_id, 0));
+
+            pdf_obj *resolved_c = doc_resolve(&doc, orig_contents, 0);
+            if (resolved_c && resolved_c->type == OBJ_ARRAY) {
+                for (size_t k = 0; k < resolved_c->v.arr.len; k++) {
+                    arr_push(&wdoc.arena, carr, resolved_c->v.arr.items[k]);
+                }
+            } else {
+                arr_push(&wdoc.arena, carr, orig_contents);
+            }
+            if (ov_id > 0) arr_push(&wdoc.arena, carr, obj_ref(&wdoc.arena, ov_id, 0));
+            dict_set(&wdoc.arena, pdict, "Contents", carr);
+        } else if (ov_id > 0) {
+            dict_set(&wdoc.arena, pdict, "Contents", obj_ref(&wdoc.arena, ov_id, 0));
+        }
+
+        if (touched_fonts) dict_set(&wdoc.arena, res_dict, "Font", fonts_dict);
+        if (touched_xobjs) dict_set(&wdoc.arena, res_dict, "XObject", xobjs_dict);
+        dict_set(&wdoc.arena, pdict, "Resources", res_dict);
+
+        wdoc.objs[pn->ref_num] = pdict;
+    }
+
+    pdf_obj *root_ref = dict_get(doc.trailer, "Root");
+    pdf_obj *info_ref = dict_get(doc.trailer, "Info");
+    int root_id = (root_ref && root_ref->type == OBJ_REF) ? root_ref->v.ref.num : 0;
+    int info_id = (info_ref && info_ref->type == OBJ_REF) ? info_ref->v.ref.num : 0;
+
+    bool ok = wdoc_serialize(&wdoc, "1.7", root_id, 0, info_id, NULL, out_bytes, out_len);
+    if (ok && out_total_pages) *out_total_pages = (int)plist.len;
+    free(plist.items);
+    wdoc_free(&wdoc);
+    parsed_pdf_free(&doc);
+    if (!ok) set_err(err_buf, err_cap, "Failed to serialize signed/edited PDF.");
+    return ok;
 }
 
 /* ============================================================

@@ -65,6 +65,18 @@ self.onmessage = async function (ev) {
       return;
     }
 
+    if (msg.cmd === 'pageBoxes') {
+      const boxes = engine.pageBoxes(new Uint8Array(msg.bytes), msg.unlockPassword || '');
+      self.postMessage({ id, ok: true, result: boxes });
+      return;
+    }
+
+    if (msg.cmd === 'applyEdits') {
+      const res = engine.applyEdits(new Uint8Array(msg.bytes), msg.unlockPassword || '', msg.edits || []);
+      self.postMessage({ id, ok: true, result: { info: res.info, bytes: res.bytes.buffer } }, [res.bytes.buffer]);
+      return;
+    }
+
     throw new Error('Unknown command: ' + msg.cmd);
   } catch (err) {
     self.postMessage({ id, ok: false, error: err && err.message ? err.message : String(err) });
