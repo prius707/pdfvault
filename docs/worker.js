@@ -22,7 +22,8 @@ self.onmessage = async function (ev) {
       engine = self.PDFVaultEngine.createEngine(bytes);
       await engine.init();
       const presets = engine.getPresets();
-      self.postMessage({ id, ok: true, result: { presets } });
+      const wasmSha256 = engine.getWasmSha256();
+      self.postMessage({ id, ok: true, result: { presets, wasmSha256 } });
       return;
     }
 
@@ -35,6 +36,12 @@ self.onmessage = async function (ev) {
       return;
     }
 
+    if (msg.cmd === 'generateKeyfile') {
+      const bytes = engine.generateKeyfile(msg.len || 32);
+      self.postMessage({ id, ok: true, result: { bytes: bytes.buffer } }, [bytes.buffer]);
+      return;
+    }
+
     if (msg.cmd === 'analyze') {
       const analysis = engine.analyzePassword(msg.password || '');
       self.postMessage({ id, ok: true, result: analysis });
@@ -42,13 +49,15 @@ self.onmessage = async function (ev) {
     }
 
     if (msg.cmd === 'inspect') {
-      const report = engine.inspect(new Uint8Array(msg.bytes), msg.testPassword || '');
+      const kf = msg.keyfileBytes ? new Uint8Array(msg.keyfileBytes) : null;
+      const report = engine.inspect(new Uint8Array(msg.bytes), msg.testPassword || '', kf);
       self.postMessage({ id, ok: true, result: report });
       return;
     }
 
     if (msg.cmd === 'decrypt') {
-      const res = engine.decrypt(new Uint8Array(msg.bytes), msg.password || '');
+      const kf = msg.keyfileBytes ? new Uint8Array(msg.keyfileBytes) : null;
+      const res = engine.decrypt(new Uint8Array(msg.bytes), msg.password || '', kf);
       self.postMessage({ id, ok: true, result: { info: res.info, bytes: res.bytes.buffer } }, [res.bytes.buffer]);
       return;
     }
@@ -60,7 +69,9 @@ self.onmessage = async function (ev) {
         pages: it.pages,
         unlockPassword: it.unlockPassword
       }));
-      const res = engine.combineAndEncrypt(inputs, msg.opts || {});
+      const opts = Object.assign({}, msg.opts || {});
+      if (opts.keyfileBytes) opts.keyfileBytes = new Uint8Array(opts.keyfileBytes);
+      const res = engine.combineAndEncrypt(inputs, opts);
       self.postMessage({ id, ok: true, result: { info: res.info, bytes: res.bytes.buffer } }, [res.bytes.buffer]);
       return;
     }

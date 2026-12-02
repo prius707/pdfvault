@@ -157,13 +157,13 @@ bool pv_generate_preset(pv_pw_preset preset, char *out, size_t out_cap) {
 
 const char *pv_preset_label(pv_pw_preset preset) {
     switch (preset) {
-        case PV_PW_PQ42:      return "Post-Quantum 42-Char (~256 bits)";
-        case PV_PW_MAX127:    return "Max PDF 127-Char Key (~790 bits)";
-        case PV_PW_CLEAN32:   return "Clean Alphanumeric 32-Char (~187 bits)";
-        case PV_PW_GROUPED36: return "Vault Key 6x6 Blocks (~211 bits)";
-        case PV_PW_PHRASE12:  return "Passphrase 12-Word BIP-39 (~142 bits)";
-        case PV_PW_PHRASE8:   return "Memorable 8-Word BIP-39 (~98 bits)";
-        default:              return "Post-Quantum 42-Char (~256 bits)";
+        case PV_PW_PQ42:      return "42 chars · mixed (~256 bits)";
+        case PV_PW_MAX127:    return "127 chars · PDF max (~790 bits)";
+        case PV_PW_CLEAN32:   return "32 chars · alphanumeric (~187 bits)";
+        case PV_PW_GROUPED36: return "6x6 blocks · readable (~211 bits)";
+        case PV_PW_PHRASE12:  return "12 words · BIP-39 (~142 bits)";
+        case PV_PW_PHRASE8:   return "8 words · BIP-39 (~98 bits)";
+        default:              return "42 chars · mixed (~256 bits)";
     }
 }
 
@@ -207,11 +207,9 @@ static void format_crack_time(int bits, double guesses_per_sec, char *out, size_
     } else if (log10_years < 9.0) {
         snprintf(out, cap, "~%.1f million years", pow(10.0, log10_years - 6.0));
     } else if (log10_years < 12.0) {
-        snprintf(out, cap, "~%.1f billion years", pow(10.0, log10_years - 9.0));
-    } else if (bits >= 240) {
-        snprintf(out, cap, "~10^%.0f yrs (Post-Quantum)", floor(log10_years));
+        snprintf(out, cap, "~%.1f billion yrs", pow(10.0, log10_years - 9.0));
     } else {
-        snprintf(out, cap, "~10^%.0f years (AI-Proof)", floor(log10_years));
+        snprintf(out, cap, "~10^%.0f yrs", floor(log10_years));
     }
 }
 
@@ -407,7 +405,7 @@ void pv_analyze_password(const char *pw, pv_pw_analysis *out) {
         }
     }
     if (is_word_digits_pattern(pw, n)) {
-        append_warn(out->warnings, sizeof(out->warnings), "AI-guessable Word+Digits pattern");
+        append_warn(out->warnings, sizeof(out->warnings), "predictable Word+Digits pattern");
         penalty += 32.0;
     }
     if (out->exceeds_pdf_limit) {
@@ -422,10 +420,10 @@ void pv_analyze_password(const char *pw, pv_pw_analysis *out) {
     format_crack_time(bits, 1000000.0, out->crack_time_pdf, sizeof(out->crack_time_pdf));
     format_crack_time(bits, 20.0, out->crack_time_vault, sizeof(out->crack_time_vault));
 
-    if (bits >= 240) { out->score = 5; strcpy(out->label, "Post-Quantum 256-Bit"); }
-    else if (bits >= 115) { out->score = 5; strcpy(out->label, "Vault-Grade (AI-Proof)"); }
-    else if (bits >= 80) { out->score = 4; strcpy(out->label, "Very Strong (AI-Resistant)"); }
-    else if (bits >= 60) { out->score = 3; strcpy(out->label, "Moderate"); }
-    else if (bits >= 40) { out->score = 2; strcpy(out->label, "Weak vs GPU/AI"); }
-    else { out->score = 1; strcpy(out->label, "Unsafe — AI Cracks Fast"); }
+    if (bits >= 240) { out->score = 5; strcpy(out->label, "Maximum (256-bit)"); }
+    else if (bits >= 115) { out->score = 5; strcpy(out->label, "Strong"); }
+    else if (bits >= 80) { out->score = 4; strcpy(out->label, "Good"); }
+    else if (bits >= 60) { out->score = 3; strcpy(out->label, "Fair"); }
+    else if (bits >= 40) { out->score = 2; strcpy(out->label, "Weak"); }
+    else { out->score = 1; strcpy(out->label, "Very weak"); }
 }

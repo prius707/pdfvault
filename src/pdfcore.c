@@ -1594,10 +1594,13 @@ typedef struct {
     int cap;
 
     bool enable_dedup;
+    bool strip_metadata;
+    bool sanitize_active;
     stream_dedup_entry *dedup;
     size_t dedup_len;
     size_t dedup_cap;
     int dedup_hits;
+    int sanitized_items;
 } writer_doc;
 
 static void wdoc_init(writer_doc *w, bool dedup) {
@@ -1655,6 +1658,32 @@ static bool hash_copied_stream(const pdf_obj *stm, uint8_t out_hash[32]) {
     bool ok = pv_sha256(bb.data, bb.len, out_hash);
     free(bb.data);
     return ok;
+}
+
+static bool should_strip_key(writer_doc *w, const char *k) {
+    if (w->strip_metadata &&
+        (strcmp(k, "Metadata") == 0 || strcmp(k, "PieceInfo") == 0)) {
+        w->sanitized_items++;
+        return true;
+    }
+    if (w->sanitize_active &&
+        (strcmp(k, "JS") == 0 || strcmp(k, "JavaScript") == 0 ||
+         strcmp(k, "OpenAction") == 0 || strcmp(k, "AA") == 0 ||
+         strcmp(k, "Launch") == 0 || strcmp(k, "SubmitForm") == 0 ||
+         strcmp(k, "ImportData") == 0 || strcmp(k, "RichMedia") == 0 ||
+         strcmp(k, "EmbeddedFiles") == 0)) {
+        w->sanitized_items++;
+        return true;
+    }
+    return false;
+}
+
+static bool is_dangerous_action_dict(const pdf_obj *d) {
+    if (!d || d->type != OBJ_DICT) return false;
+    const char *s = dict_get_name(d, "S");
+    if (!s) return false;
+    return strcmp(s, "JavaScript") == 0 || strcmp(s, "Launch") == 0 ||
+           strcmp(s, "SubmitForm") == 0 || strcmp(s, "ImportData") == 0;
 }
 
 static pdf_obj *wdoc_copy_from(writer_doc *w, parsed_pdf *src, const pdf_obj *o,
@@ -1716,10 +1745,15 @@ static pdf_obj *wdoc_copy_from(writer_doc *w, parsed_pdf *src, const pdf_obj *o,
             return na;
         }
         case OBJ_DICT: {
+            if (w->sanitize_active && is_dangerous_action_dict(o)) {
+                w->sanitized_items++;
+                return obj_dict(&w->arena);
+            }
             pdf_obj *nd = obj_dict(&w->arena);
             for (size_t i = 0; i < o->v.dict.len; i++) {
                 const char *k = o->v.dict.items[i].key;
                 if (strcmp(k, "Parent") == 0 || strcmp(k, "B") == 0) continue;
+                if (should_strip_key(w, k)) continue;
                 dict_set(&w->arena, nd, k,
                          wdoc_copy_from(w, src, o->v.dict.items[i].val, ref_map, ref_map_cap, depth + 1));
             }
@@ -1731,6 +1765,7 @@ static pdf_obj *wdoc_copy_from(writer_doc *w, parsed_pdf *src, const pdf_obj *o,
                 for (size_t i = 0; i < o->v.stm.dict->v.dict.len; i++) {
                     const char *k = o->v.stm.dict->v.dict.items[i].key;
                     if (strcmp(k, "Length") == 0) continue;
+                    if (should_strip_key(w, k)) continue;
                     dict_set(&w->arena, nd, k,
                              wdoc_copy_from(w, src, o->v.stm.dict->v.dict.items[i].val, ref_map, ref_map_cap, depth + 1));
                 }
@@ -1832,6 +1867,8 @@ bool pv_combine_and_encrypt(const pv_pdf_input *inputs, size_t count,
 
     writer_doc wdoc;
     wdoc_init(&wdoc, opts ? opts->deduplicate_streams : true);
+    wdoc.strip_metadata = opts ? opts->strip_metadata : false;
+    wdoc.sanitize_active = opts ? opts->sanitize_active_content : false;
 
     int catalog_id = wdoc_alloc(&wdoc);
     int pages_root_id = wdoc_alloc(&wdoc);
@@ -1905,6 +1942,8 @@ bool pv_combine_and_encrypt(const pv_pdf_input *inputs, size_t count,
             for (size_t k = 0; k < pn->dict->v.dict.len; k++) {
                 const char *key = pn->dict->v.dict.items[k].key;
                 if (strcmp(key, "Parent") == 0 || strcmp(key, "B") == 0 || strcmp(key, "StructParents") == 0)
+                    continue;
+                if (should_strip_key(&wdoc, key))
                     continue;
                 pdf_obj *cv = wdoc_copy_from(&wdoc, &doc, pn->dict->v.dict.items[k].val, ref_map, doc.xref_cap, 0);
                 dict_set(&wdoc.arena, pdict, key, cv);
@@ -2056,6 +2095,7 @@ bool pv_combine_and_encrypt(const pv_pdf_input *inputs, size_t count,
     out->len = out_len;
     out->total_pages = (int)kids->v.arr.len;
     out->deduped_streams = wdoc.dedup_hits;
+    out->sanitized_items = wdoc.sanitized_items;
     out->encrypted = has_pw;
     wdoc_free(&wdoc);
     if (!ok) set_err(err_buf, err_cap, "Failed to serialize output PDF.");

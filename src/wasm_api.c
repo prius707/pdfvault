@@ -198,8 +198,73 @@ int pv_wasm_analyze_password(const char *pw) {
     return 1;
 }
 
-PV_EXPORT("pv_inspect")
-int pv_wasm_inspect(const uint8_t *data, size_t len, const char *test_pw) {
+/* Domain-separated 2-factor password + keyfile combiner:
+ *   kf_hash = SHA-256(keyfile)
+ *   derived = hex(SHA-256("PDFVault-KF1:" || u32_le(pw_len) || pw || kf_hash))
+ * Always 64 ASCII hex bytes (256-bit entropy, well within PDF 2.0 127-byte limit). */
+static const char *derive_effective_pw(const char *pw, const uint8_t *kf, size_t kf_len,
+                                       char derived_buf[96], bool *used_kf) {
+    if (used_kf) *used_kf = false;
+    if (!kf || kf_len == 0) return pw;
+
+    uint8_t kf_hash[32];
+    if (!pv_sha256(kf, kf_len, kf_hash)) return NULL;
+
+    size_t pw_len = pw ? strlen(pw) : 0;
+    const char *prefix = "PDFVault-KF1:";
+    size_t pre_len = strlen(prefix);
+    size_t total = pre_len + 4 + pw_len + 32;
+    uint8_t *buf = (uint8_t *)malloc(total);
+    if (!buf) {
+        pv_secure_zero(kf_hash, sizeof(kf_hash));
+        return NULL;
+    }
+    memcpy(buf, prefix, pre_len);
+    buf[pre_len + 0] = (uint8_t)(pw_len & 0xff);
+    buf[pre_len + 1] = (uint8_t)((pw_len >> 8) & 0xff);
+    buf[pre_len + 2] = (uint8_t)((pw_len >> 16) & 0xff);
+    buf[pre_len + 3] = (uint8_t)((pw_len >> 24) & 0xff);
+    if (pw_len > 0) memcpy(buf + pre_len + 4, pw, pw_len);
+    memcpy(buf + pre_len + 4 + pw_len, kf_hash, 32);
+
+    uint8_t mix[32];
+    bool ok = pv_sha256(buf, total, mix);
+    pv_secure_zero(buf, total);
+    free(buf);
+    pv_secure_zero(kf_hash, sizeof(kf_hash));
+    if (!ok) {
+        pv_secure_zero(mix, sizeof(mix));
+        return NULL;
+    }
+
+    static const char HEX[] = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) {
+        derived_buf[i * 2]     = HEX[mix[i] >> 4];
+        derived_buf[i * 2 + 1] = HEX[mix[i] & 0x0f];
+    }
+    derived_buf[64] = '\0';
+    pv_secure_zero(mix, sizeof(mix));
+    if (used_kf) *used_kf = true;
+    return derived_buf;
+}
+
+PV_EXPORT("pv_generate_keyfile")
+int pv_wasm_generate_keyfile(uint8_t *out, size_t len) {
+    g_err[0] = '\0';
+    if (!out || len == 0 || len > 4096) {
+        set_wasm_err("Invalid keyfile length.");
+        return 0;
+    }
+    if (!pv_random_bytes(out, len)) {
+        set_wasm_err("CSPRNG failed.");
+        return 0;
+    }
+    return 1;
+}
+
+PV_EXPORT("pv_inspect_ex")
+int pv_wasm_inspect_ex(const uint8_t *data, size_t len, const char *test_pw,
+                       const uint8_t *kf, size_t kf_len) {
     g_err[0] = '\0';
     jbuf j;
     jb_init(&j, g_json, sizeof(g_json));
@@ -209,14 +274,25 @@ int pv_wasm_inspect(const uint8_t *data, size_t len, const char *test_pw) {
         return 0;
     }
 
-    if (pv_is_vault_file(data, len)) {
-        pv_vault_report vr;
-        if (!pv_vault_inspect(data, len, test_pw, &vr, g_err, sizeof(g_err))) {
+    char derived[96] = {0};
+    const char *eff_pw = test_pw;
+    if ((test_pw && test_pw[0]) || (kf && kf_len > 0)) {
+        eff_pw = derive_effective_pw(test_pw, kf, kf_len, derived, NULL);
+        if (!eff_pw) {
+            set_wasm_err("Failed to hash keyfile.");
             return 0;
         }
+    }
+
+    if (pv_is_vault_file(data, len)) {
+        pv_vault_report vr;
+        bool ok = pv_vault_inspect(data, len, eff_pw, &vr, g_err, sizeof(g_err));
+        pv_secure_zero(derived, sizeof(derived));
+        if (!ok) return 0;
+
         char algo[128];
         snprintf(algo, sizeof(algo),
-                 "PDFVault Paranoid Container (Argon2id %u MiB, %u passes + AES-256-GCM)",
+                 "PDFVault Container (Argon2id %u MiB, %u passes + AES-256-GCM)",
                  vr.mem_kib / 1024u, vr.t_cost);
         jb_raw(&j, "{\"is_vault\":true");
         jb_raw(&j, ",\"encrypted\":true");
@@ -225,8 +301,8 @@ int pv_wasm_inspect(const uint8_t *data, size_t len, const char *test_pw) {
         jb_raw(&j, ",\"key_bits\":256");
         jb_raw(&j, ",\"encrypt_metadata\":true");
         jb_raw(&j, ",\"algorithm\":"); jb_str(&j, algo);
-        jb_raw(&j, ",\"rating\":\"PARANOID\"");
-        jb_raw(&j, ",\"permissions\":\"Full container authenticated (AES-256-GCM)\"");
+        jb_raw(&j, ",\"rating\":\"VAULT\"");
+        jb_raw(&j, ",\"permissions\":\"Authenticated container (AES-256-GCM)\"");
         jb_raw(&j, ",\"password_status\":"); jb_str(&j, vr.password_status);
         jb_raw(&j, ",\"mem_kib\":"); jb_int(&j, (long long)vr.mem_kib);
         jb_raw(&j, ",\"t_cost\":"); jb_int(&j, (long long)vr.t_cost);
@@ -237,9 +313,9 @@ int pv_wasm_inspect(const uint8_t *data, size_t len, const char *test_pw) {
     }
 
     pv_inspect_report r;
-    if (!pv_inspect_pdf(data, len, test_pw, &r, g_err, sizeof(g_err))) {
-        return 0;
-    }
+    bool ok = pv_inspect_pdf(data, len, eff_pw, &r, g_err, sizeof(g_err));
+    pv_secure_zero(derived, sizeof(derived));
+    if (!ok) return 0;
 
     jb_raw(&j, "{\"is_vault\":false");
     jb_raw(&j, ",\"encrypted\":"); jb_bool(&j, r.encrypted);
@@ -258,13 +334,26 @@ int pv_wasm_inspect(const uint8_t *data, size_t len, const char *test_pw) {
     return 1;
 }
 
-PV_EXPORT("pv_decrypt")
-int pv_wasm_decrypt(const uint8_t *data, size_t len, const char *pw) {
+PV_EXPORT("pv_inspect")
+int pv_wasm_inspect(const uint8_t *data, size_t len, const char *test_pw) {
+    return pv_wasm_inspect_ex(data, len, test_pw, NULL, 0);
+}
+
+PV_EXPORT("pv_decrypt_ex")
+int pv_wasm_decrypt_ex(const uint8_t *data, size_t len, const char *pw,
+                       const uint8_t *kf, size_t kf_len) {
     g_err[0] = '\0';
     pv_wasm_out_clear();
 
     if (!data || len == 0) {
         set_wasm_err("Empty input file.");
+        return 0;
+    }
+
+    char derived[96] = {0};
+    const char *eff_pw = derive_effective_pw(pw, kf, kf_len, derived, NULL);
+    if (!eff_pw) {
+        set_wasm_err("Failed to hash keyfile.");
         return 0;
     }
 
@@ -276,10 +365,11 @@ int pv_wasm_decrypt(const uint8_t *data, size_t len, const char *pw) {
 
     if (was_vault) {
         role = "Argon2id + AES-256-GCM";
-        ok = pv_vault_decrypt(data, len, pw ? pw : "", &plain, &plain_len, g_err, sizeof(g_err));
+        ok = pv_vault_decrypt(data, len, eff_pw ? eff_pw : "", &plain, &plain_len, g_err, sizeof(g_err));
     } else {
-        ok = pv_decrypt_pdf(data, len, pw ? pw : "", &plain, &plain_len, &role, g_err, sizeof(g_err));
+        ok = pv_decrypt_pdf(data, len, eff_pw ? eff_pw : "", &plain, &plain_len, &role, g_err, sizeof(g_err));
     }
+    pv_secure_zero(derived, sizeof(derived));
 
     if (!ok) {
         if (plain) { pv_secure_zero(plain, plain_len); free(plain); }
@@ -296,6 +386,11 @@ int pv_wasm_decrypt(const uint8_t *data, size_t len, const char *pw) {
     jb_raw(&j, ",\"out_len\":"); jb_int(&j, (long long)plain_len);
     jb_raw(&j, "}");
     return 1;
+}
+
+PV_EXPORT("pv_decrypt")
+int pv_wasm_decrypt(const uint8_t *data, size_t len, const char *pw) {
+    return pv_wasm_decrypt_ex(data, len, pw, NULL, 0);
 }
 
 PV_EXPORT("pv_inputs_reset")
@@ -371,25 +466,18 @@ int pv_wasm_inputs_add(const uint8_t *data, size_t len,
 
 /*
  * flags bitmask:
- *   bit 0 (1):    strip_metadata
+ *   bit 0 (1):    strip_metadata (Info + XMP + PieceInfo)
  *   bit 1 (2):    add_bookmarks
  *   bit 2 (4):    deduplicate_streams
  *   bit 3 (8):    allow_unencrypted
- *   bit 4 (16):   vault_mode (Argon2id 64 MiB + AES-256-GCM)
- *
- * perms_mask bitmask:
- *   bit 0 (1):    allow_print_high
- *   bit 1 (2):    allow_print_low
- *   bit 2 (4):    allow_copy
- *   bit 3 (8):    allow_modify
- *   bit 4 (16):   allow_annotate
- *   bit 5 (32):   allow_forms
- *   bit 6 (64):   allow_assemble
- *   bit 7 (128):  allow_access
+ *   bit 4 (16):   vault_mode (Argon2id + AES-256-GCM)
+ *   bit 5 (32):   sanitize_active_content (strip JS, OpenAction, AA, Launch, EmbeddedFiles)
  */
-PV_EXPORT("pv_combine_encrypt")
-int pv_wasm_combine_encrypt(const char *user_pw, const char *owner_pw,
-                            uint32_t flags, uint32_t perms_mask) {
+PV_EXPORT("pv_combine_encrypt_ex")
+int pv_wasm_combine_encrypt_ex(const char *user_pw, const char *owner_pw,
+                               const uint8_t *kf, size_t kf_len,
+                               uint32_t flags, uint32_t perms_mask,
+                               uint32_t vault_mem_kib, uint32_t vault_t_cost) {
     g_err[0] = '\0';
     pv_wasm_out_clear();
 
@@ -398,14 +486,30 @@ int pv_wasm_combine_encrypt(const char *user_pw, const char *owner_pw,
         return 0;
     }
 
+    char derived[96] = {0};
+    bool used_kf = false;
+    const char *eff_pw = user_pw;
+    if ((user_pw && user_pw[0]) || (kf && kf_len > 0)) {
+        eff_pw = derive_effective_pw(user_pw, kf, kf_len, derived, &used_kf);
+        if (!eff_pw) {
+            pv_wasm_inputs_reset();
+            set_wasm_err("Failed to hash keyfile.");
+            return 0;
+        }
+    }
+
     bool vault_mode = (flags & 16u) != 0;
-    if (vault_mode && (!user_pw || !user_pw[0])) {
-        set_wasm_err("Paranoid Vault mode requires a password.");
+    if (vault_mode && (!eff_pw || !eff_pw[0])) {
+        pv_secure_zero(derived, sizeof(derived));
+        pv_wasm_inputs_reset();
+        set_wasm_err("Vault container requires a password or keyfile.");
         return 0;
     }
 
     pv_pdf_input *ins = (pv_pdf_input *)calloc(g_input_count, sizeof(pv_pdf_input));
     if (!ins) {
+        pv_secure_zero(derived, sizeof(derived));
+        pv_wasm_inputs_reset();
         set_wasm_err("Out of memory.");
         return 0;
     }
@@ -419,12 +523,13 @@ int pv_wasm_combine_encrypt(const char *user_pw, const char *owner_pw,
 
     pv_protect_opts opts;
     memset(&opts, 0, sizeof(opts));
-    opts.user_password = vault_mode ? NULL : ((user_pw && user_pw[0]) ? user_pw : NULL);
+    opts.user_password = vault_mode ? NULL : ((eff_pw && eff_pw[0]) ? eff_pw : NULL);
     opts.owner_password = vault_mode ? NULL : ((owner_pw && owner_pw[0]) ? owner_pw : NULL);
     opts.strip_metadata = (flags & 1u) != 0;
     opts.add_bookmarks = (flags & 2u) != 0;
     opts.deduplicate_streams = (flags & 4u) != 0;
     opts.allow_unencrypted = vault_mode ? true : ((flags & 8u) != 0);
+    opts.sanitize_active_content = (flags & 32u) != 0;
 
     opts.perms.allow_print_high = (perms_mask & 1u) != 0;
     opts.perms.allow_print_low  = (perms_mask & 2u) != 0;
@@ -444,6 +549,7 @@ int pv_wasm_combine_encrypt(const char *user_pw, const char *owner_pw,
     pv_wasm_inputs_reset();
 
     if (!ok) {
+        pv_secure_zero(derived, sizeof(derived));
         if (res.bytes) { pv_secure_zero(res.bytes, res.len); free(res.bytes); }
         return 0;
     }
@@ -451,21 +557,30 @@ int pv_wasm_combine_encrypt(const char *user_pw, const char *owner_pw,
     uint8_t *final_bytes = res.bytes;
     size_t final_len = res.len;
 
+    uint32_t mem_kib = vault_mem_kib ? vault_mem_kib : PV_VAULT_DEFAULT_MEM_KIB;
+    if (mem_kib < 65536u) mem_kib = 65536u;
+    if (mem_kib > 262144u) mem_kib = 262144u;
+    uint32_t t_cost = vault_t_cost ? vault_t_cost : PV_VAULT_DEFAULT_T_COST;
+    if (t_cost < 4u) t_cost = 4u;
+    if (t_cost > 12u) t_cost = 12u;
+
     if (vault_mode) {
         uint8_t *vbytes = NULL;
         size_t vlen = 0;
-        ok = pv_vault_encrypt(res.bytes, res.len, user_pw,
-                              PV_VAULT_DEFAULT_MEM_KIB, PV_VAULT_DEFAULT_T_COST,
-                              PV_VAULT_DEFAULT_LANES, &vbytes, &vlen, g_err, sizeof(g_err));
+        ok = pv_vault_encrypt(res.bytes, res.len, eff_pw,
+                              mem_kib, t_cost, PV_VAULT_DEFAULT_LANES,
+                              &vbytes, &vlen, g_err, sizeof(g_err));
         pv_secure_zero(res.bytes, res.len);
         free(res.bytes);
         if (!ok) {
+            pv_secure_zero(derived, sizeof(derived));
             if (vbytes) { pv_secure_zero(vbytes, vlen); free(vbytes); }
             return 0;
         }
         final_bytes = vbytes;
         final_len = vlen;
     }
+    pv_secure_zero(derived, sizeof(derived));
 
     g_out_buf = final_bytes;
     g_out_len = final_len;
@@ -474,11 +589,22 @@ int pv_wasm_combine_encrypt(const char *user_pw, const char *owner_pw,
     jb_init(&j, g_json, sizeof(g_json));
     jb_raw(&j, "{\"total_pages\":"); jb_int(&j, res.total_pages);
     jb_raw(&j, ",\"deduped_streams\":"); jb_int(&j, res.deduped_streams);
+    jb_raw(&j, ",\"sanitized_items\":"); jb_int(&j, res.sanitized_items);
     jb_raw(&j, ",\"encrypted\":"); jb_bool(&j, vault_mode ? true : res.encrypted);
     jb_raw(&j, ",\"vault\":"); jb_bool(&j, vault_mode);
+    jb_raw(&j, ",\"vault_mem_mib\":"); jb_int(&j, vault_mode ? (long long)(mem_kib / 1024u) : 0);
+    jb_raw(&j, ",\"vault_t_cost\":"); jb_int(&j, vault_mode ? (long long)t_cost : 0);
+    jb_raw(&j, ",\"used_keyfile\":"); jb_bool(&j, used_kf);
     jb_raw(&j, ",\"out_len\":"); jb_int(&j, (long long)final_len);
     jb_raw(&j, "}");
     return 1;
+}
+
+PV_EXPORT("pv_combine_encrypt")
+int pv_wasm_combine_encrypt(const char *user_pw, const char *owner_pw,
+                            uint32_t flags, uint32_t perms_mask) {
+    return pv_wasm_combine_encrypt_ex(user_pw, owner_pw, NULL, 0, flags, perms_mask,
+                                      PV_VAULT_DEFAULT_MEM_KIB, PV_VAULT_DEFAULT_T_COST);
 }
 
 /* ============================================================

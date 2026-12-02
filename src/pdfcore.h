@@ -29,6 +29,7 @@ typedef struct {
     const char *owner_password;  /* NULL/empty = auto CSPRNG 256-bit key */
     pv_permissions perms;
     bool strip_metadata;
+    bool sanitize_active_content; /* strip JS, OpenAction, AA, Launch, XMP, PieceInfo */
     bool add_bookmarks;
     bool deduplicate_streams;
     bool allow_unencrypted;
@@ -39,6 +40,7 @@ typedef struct {
     size_t len;
     int total_pages;
     int deduped_streams;
+    int sanitized_items;
     bool encrypted;
 } pv_combine_result;
 

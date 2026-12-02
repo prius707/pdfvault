@@ -475,18 +475,18 @@
       /* Selection frame & resize handle */
       if (a.id === st.selectedId) {
         const pad = 2 * s;
-        ctx.setLineDash([5 * s, 3 * s]);
-        ctx.strokeStyle = '#2563eb';
-        ctx.lineWidth = Math.max(1.2, 1.3 * s);
+        ctx.setLineDash([4 * s, 3 * s]);
+        ctx.strokeStyle = '#191918';
+        ctx.lineWidth = Math.max(1.1, 1.2 * s);
         ctx.strokeRect(rx - pad, ry - pad, rw + pad * 2, rh + pad * 2);
 
         ctx.setLineDash([]);
-        const hr = 5.5 * s;
+        const hr = 5 * s;
         const hx = rx + rw + pad;
         const hy = ry + rh + pad;
         ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = '#2563eb';
-        ctx.lineWidth = 2 * s;
+        ctx.strokeStyle = '#191918';
+        ctx.lineWidth = 1.8 * s;
         ctx.beginPath();
         ctx.arc(hx, hy, hr, 0, Math.PI * 2);
         ctx.fill();
@@ -1392,10 +1392,50 @@
     }
   });
 
-  /* ---------- File Picker & Dropzone Wiring ---------- */
+  /* ---------- File Picker, Dropzone & Wipe Wiring ---------- */
 
   App.bindDropzone($('dropSign'), $('fileInputSign'), (files) => openSignFile(files[0]));
   $('btnSignOpen').addEventListener('click', () => $('fileInputSign').click());
-  $('btnSignUnlock').addEventListener('click', unlockAndLoadSignFile);
-  $('signUnlockPw').addEventListener('keydown', (e) => { if (e.key === 'Enter') unlockAndLoadSignFile(); });
+  $('signUnlockBar').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    unlockAndLoadSignFile();
+  });
+
+  if (typeof App.registerWipeHook === 'function') {
+    App.registerWipeHook(() => {
+      if (st.rawFileBytes) App.zeroU8(st.rawFileBytes);
+      if (st.workingPdfBytes) App.zeroU8(st.workingPdfBytes);
+      st.rawFileBytes = null;
+      st.workingPdfBytes = null;
+      st.fileName = '';
+      if (st.pdfDoc) {
+        try { st.pdfDoc.destroy(); } catch (_) {}
+        st.pdfDoc = null;
+      }
+      for (const a of st.annotations) {
+        if (a.rgbData) App.zeroU8(a.rgbData);
+        if (a.alphaData) App.zeroU8(a.alphaData);
+      }
+      st.annotations = [];
+      st.undoStack = [];
+      st.selectedId = null;
+      st.savedSigs = [];
+      st.sigStrokes = [];
+      st.uploadedBitmap = null;
+      $('signUnlockPw').value = '';
+      $('sigTypeText').value = '';
+      $('signUnlockBar').classList.add('hidden');
+      $('sigDrawer').classList.add('hidden');
+      $('signWorkspace').classList.add('hidden');
+      $('dropSign').classList.remove('hidden');
+      $('signFileSub').textContent = 'No PDF loaded';
+      const pctx = $('signPdfCanvas').getContext('2d');
+      const octx = $('signOverlayCanvas').getContext('2d');
+      pctx.clearRect(0, 0, $('signPdfCanvas').width, $('signPdfCanvas').height);
+      octx.clearRect(0, 0, $('signOverlayCanvas').width, $('signOverlayCanvas').height);
+      renderSigTray();
+      syncPropsPanel();
+      App.setStatus($('signStatus'), '', '');
+    });
+  }
 })();
