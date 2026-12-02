@@ -1,0 +1,2321 @@
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "crypto.h"
+#include "inflate.h"
+#include "pdfcore.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif !defined(__wasm__)
+#include <unistd.h>
+#endif
+
+static void set_err(char *buf, size_t cap, const char *msg) {
+    if (buf && cap > 0) snprintf(buf, cap, "%s", msg ? msg : "unknown error");
+}
+
+/* ============================================================
+   Chunked Arena Allocator (leak-free AST lifetime management)
+   ============================================================ */
+typedef struct arena_chunk {
+    struct arena_chunk *next;
+    size_t used;
+    size_t cap;
+    uint8_t data[];
+} arena_chunk;
+
+typedef struct {
+    arena_chunk *head;
+} pv_arena;
+
+static void arena_init(pv_arena *a) { a->head = NULL; }
+
+static void arena_free(pv_arena *a) {
+    arena_chunk *c = a->head;
+    while (c) {
+        arena_chunk *nxt = c->next;
+        free(c);
+        c = nxt;
+    }
+    a->head = NULL;
+}
+
+static void *arena_alloc(pv_arena *a, size_t sz) {
+    sz = (sz + 7u) & ~(size_t)7u;
+    if (sz == 0) sz = 8;
+    if (!a->head || a->head->used + sz > a->head->cap) {
+        size_t cap = sz > 65536u ? sz : 65536u;
+        arena_chunk *c = (arena_chunk *)malloc(sizeof(arena_chunk) + cap);
+        if (!c) return NULL;
+        c->next = a->head;
+        c->used = 0;
+        c->cap = cap;
+        a->head = c;
+    }
+    void *p = a->head->data + a->head->used;
+    a->head->used += sz;
+    return p;
+}
+
+static void *arena_calloc(pv_arena *a, size_t sz) {
+    void *p = arena_alloc(a, sz);
+    if (p) memset(p, 0, sz);
+    return p;
+}
+
+static uint8_t *arena_memdup(pv_arena *a, const uint8_t *src, size_t len) {
+    uint8_t *p = (uint8_t *)arena_alloc(a, len ? len : 1);
+    if (!p) return NULL;
+    if (len && src) memcpy(p, src, len);
+    return p;
+}
+
+static char *arena_strndup(pv_arena *a, const char *s, size_t len) {
+    char *p = (char *)arena_alloc(a, len + 1);
+    if (!p) return NULL;
+    if (len) memcpy(p, s, len);
+    p[len] = '\0';
+    return p;
+}
+
+static char *arena_strdup(pv_arena *a, const char *s) {
+    return arena_strndup(a, s, strlen(s));
+}
+
+/* ============================================================
+   Growable Byte Buffer
+   ============================================================ */
+typedef struct {
+    uint8_t *data;
+    size_t len;
+    size_t cap;
+} bytebuf;
+
+static bool bb_reserve(bytebuf *b, size_t extra) {
+    if (extra > (size_t)-1 - b->len) return false;
+    if (b->len + extra <= b->cap) return true;
+    size_t ncap = b->cap ? b->cap * 2 : 4096;
+    while (ncap < b->len + extra) {
+        if (ncap > ((size_t)1 << 30)) return false;
+        ncap *= 2;
+    }
+    uint8_t *p = (uint8_t *)realloc(b->data, ncap);
+    if (!p) return false;
+    b->data = p;
+    b->cap = ncap;
+    return true;
+}
+
+static bool bb_append(bytebuf *b, const void *src, size_t len) {
+    if (len == 0) return true;
+    if (!bb_reserve(b, len)) return false;
+    memcpy(b->data + b->len, src, len);
+    b->len += len;
+    return true;
+}
+
+static bool bb_putc(bytebuf *b, uint8_t c) { return bb_append(b, &c, 1); }
+static bool bb_puts(bytebuf *b, const char *s) { return bb_append(b, s, strlen(s)); }
+
+/* ============================================================
+   PDF Object AST
+   ============================================================ */
+typedef enum {
+    OBJ_NULL = 0,
+    OBJ_BOOL,
+    OBJ_INT,
+    OBJ_REAL,
+    OBJ_NAME,
+    OBJ_STRING,
+    OBJ_ARRAY,
+    OBJ_DICT,
+    OBJ_REF,
+    OBJ_STREAM
+} pdf_obj_type;
+
+typedef struct pdf_obj pdf_obj;
+
+typedef struct {
+    char *key;
+    pdf_obj *val;
+} pdf_kv;
+
+struct pdf_obj {
+    pdf_obj_type type;
+    union {
+        bool b;
+        int64_t i;
+        char *str; /* REAL or NAME */
+        struct { uint8_t *data; size_t len; bool is_hex; } s;
+        struct { pdf_obj **items; size_t len; size_t cap; } arr;
+        struct { pdf_kv *items; size_t len; size_t cap; } dict;
+        struct { int num; int gen; } ref;
+        struct { pdf_obj *dict; uint8_t *data; size_t len; } stm;
+    } v;
+};
+
+static pdf_obj *obj_null(pv_arena *a) {
+    pdf_obj *o = (pdf_obj *)arena_calloc(a, sizeof(pdf_obj));
+    if (o) o->type = OBJ_NULL;
+    return o;
+}
+
+static pdf_obj *obj_bool(pv_arena *a, bool b) {
+    pdf_obj *o = (pdf_obj *)arena_calloc(a, sizeof(pdf_obj));
+    if (o) { o->type = OBJ_BOOL; o->v.b = b; }
+    return o;
+}
+
+static pdf_obj *obj_int(pv_arena *a, int64_t i) {
+    pdf_obj *o = (pdf_obj *)arena_calloc(a, sizeof(pdf_obj));
+    if (o) { o->type = OBJ_INT; o->v.i = i; }
+    return o;
+}
+
+static pdf_obj *obj_real(pv_arena *a, const char *s, size_t n) {
+    pdf_obj *o = (pdf_obj *)arena_calloc(a, sizeof(pdf_obj));
+    if (o) { o->type = OBJ_REAL; o->v.str = arena_strndup(a, s, n); }
+    return o;
+}
+
+static pdf_obj *obj_name(pv_arena *a, const char *s, size_t n) {
+    pdf_obj *o = (pdf_obj *)arena_calloc(a, sizeof(pdf_obj));
+    if (o) { o->type = OBJ_NAME; o->v.str = arena_strndup(a, s, n); }
+    return o;
+}
+
+static pdf_obj *obj_name_c(pv_arena *a, const char *s) {
+    return obj_name(a, s, strlen(s));
+}
+
+static pdf_obj *obj_string(pv_arena *a, const uint8_t *data, size_t len, bool is_hex) {
+    pdf_obj *o = (pdf_obj *)arena_calloc(a, sizeof(pdf_obj));
+    if (o) {
+        o->type = OBJ_STRING;
+        o->v.s.data = arena_memdup(a, data, len);
+        o->v.s.len = len;
+        o->v.s.is_hex = is_hex;
+    }
+    return o;
+}
+
+static pdf_obj *obj_ref(pv_arena *a, int num, int gen) {
+    pdf_obj *o = (pdf_obj *)arena_calloc(a, sizeof(pdf_obj));
+    if (o) { o->type = OBJ_REF; o->v.ref.num = num; o->v.ref.gen = gen; }
+    return o;
+}
+
+static pdf_obj *obj_array(pv_arena *a) {
+    pdf_obj *o = (pdf_obj *)arena_calloc(a, sizeof(pdf_obj));
+    if (o) o->type = OBJ_ARRAY;
+    return o;
+}
+
+static bool arr_push(pv_arena *a, pdf_obj *arr, pdf_obj *item) {
+    if (arr->v.arr.len >= arr->v.arr.cap) {
+        size_t ncap = arr->v.arr.cap ? arr->v.arr.cap * 2 : 8;
+        pdf_obj **ni = (pdf_obj **)arena_alloc(a, ncap * sizeof(pdf_obj *));
+        if (!ni) return false;
+        if (arr->v.arr.len) memcpy(ni, arr->v.arr.items, arr->v.arr.len * sizeof(pdf_obj *));
+        arr->v.arr.items = ni;
+        arr->v.arr.cap = ncap;
+    }
+    arr->v.arr.items[arr->v.arr.len++] = item;
+    return true;
+}
+
+static pdf_obj *obj_dict(pv_arena *a) {
+    pdf_obj *o = (pdf_obj *)arena_calloc(a, sizeof(pdf_obj));
+    if (o) o->type = OBJ_DICT;
+    return o;
+}
+
+static pdf_obj *dict_get(const pdf_obj *d, const char *key) {
+    if (!d || d->type != OBJ_DICT) return NULL;
+    for (size_t i = 0; i < d->v.dict.len; i++) {
+        if (strcmp(d->v.dict.items[i].key, key) == 0) return d->v.dict.items[i].val;
+    }
+    return NULL;
+}
+
+static bool dict_set(pv_arena *a, pdf_obj *d, const char *key, pdf_obj *val) {
+    if (!d || d->type != OBJ_DICT) return false;
+    for (size_t i = 0; i < d->v.dict.len; i++) {
+        if (strcmp(d->v.dict.items[i].key, key) == 0) {
+            d->v.dict.items[i].val = val;
+            return true;
+        }
+    }
+    if (d->v.dict.len >= d->v.dict.cap) {
+        size_t ncap = d->v.dict.cap ? d->v.dict.cap * 2 : 8;
+        pdf_kv *ni = (pdf_kv *)arena_alloc(a, ncap * sizeof(pdf_kv));
+        if (!ni) return false;
+        if (d->v.dict.len) memcpy(ni, d->v.dict.items, d->v.dict.len * sizeof(pdf_kv));
+        d->v.dict.items = ni;
+        d->v.dict.cap = ncap;
+    }
+    d->v.dict.items[d->v.dict.len].key = arena_strdup(a, key);
+    d->v.dict.items[d->v.dict.len].val = val;
+    d->v.dict.len++;
+    return true;
+}
+
+static bool dict_get_int(const pdf_obj *d, const char *key, int64_t *out) {
+    pdf_obj *v = dict_get(d, key);
+    if (v && v->type == OBJ_INT) { *out = v->v.i; return true; }
+    return false;
+}
+
+static const char *dict_get_name(const pdf_obj *d, const char *key) {
+    pdf_obj *v = dict_get(d, key);
+    return (v && v->type == OBJ_NAME) ? v->v.str : NULL;
+}
+
+/* ============================================================
+   Decrypt Context (supports V=1..5, R=2..6, incl. encrypted /ObjStm)
+   ============================================================ */
+typedef struct {
+    bool active;
+    int V;
+    int R;
+    bool is_aes;
+    bool encrypt_metadata;
+    uint8_t file_key[32];
+    size_t file_key_len;
+    int encrypt_obj_num;
+} pdf_decrypt_ctx;
+
+/* ============================================================
+   Parsed PDF Document + XRef Table + ObjStm Cache
+   ============================================================ */
+typedef struct {
+    int typ;     /* 0=free, 1=offset, 2=in ObjStm */
+    int64_t off; /* byte offset (typ 1) or ObjStm obj num (typ 2) */
+    int gen;     /* gen (typ 1) or index in ObjStm (typ 2) */
+} xref_entry;
+
+typedef struct {
+    int obj_num;
+    pdf_obj *obj;
+} stm_item;
+
+typedef struct {
+    int stm_num;
+    stm_item *items;
+    size_t count;
+} objstm_cache_entry;
+
+typedef struct parsed_pdf {
+    pv_arena arena;
+    const uint8_t *data;
+    size_t len;
+    char version[16];
+
+    xref_entry *xref;
+    size_t xref_cap;
+    uint8_t *xref_present;
+
+    pdf_obj *trailer;
+
+    pdf_obj **cache;
+    uint8_t *resolving;
+
+    objstm_cache_entry *stms;
+    size_t stms_len;
+    size_t stms_cap;
+
+    bool repaired;
+    pdf_decrypt_ctx dec;
+} parsed_pdf;
+
+static void parsed_pdf_free(parsed_pdf *d) {
+    if (!d) return;
+    pv_secure_zero(&d->dec, sizeof(d->dec));
+    free(d->xref);
+    free(d->xref_present);
+    free(d->cache);
+    free(d->resolving);
+    for (size_t i = 0; i < d->stms_len; i++) free(d->stms[i].items);
+    free(d->stms);
+    arena_free(&d->arena);
+}
+
+static bool xref_ensure(parsed_pdf *d, int obj_num) {
+    if (obj_num < 0 || obj_num > 4000000) return false;
+    if ((size_t)obj_num < d->xref_cap) return true;
+    size_t ncap = d->xref_cap ? d->xref_cap * 2 : 256;
+    while (ncap <= (size_t)obj_num) ncap *= 2;
+    if (ncap > 4000001) ncap = 4000001;
+
+    xref_entry *nx = (xref_entry *)realloc(d->xref, ncap * sizeof(xref_entry));
+    uint8_t *np = (uint8_t *)realloc(d->xref_present, ncap);
+    pdf_obj **nc = (pdf_obj **)realloc(d->cache, ncap * sizeof(pdf_obj *));
+    uint8_t *nr = (uint8_t *)realloc(d->resolving, ncap);
+    if (!nx || !np || !nc || !nr) {
+        if (nx) d->xref = nx;
+        if (np) d->xref_present = np;
+        if (nc) d->cache = nc;
+        if (nr) d->resolving = nr;
+        return false;
+    }
+    memset(nx + d->xref_cap, 0, (ncap - d->xref_cap) * sizeof(xref_entry));
+    memset(np + d->xref_cap, 0, ncap - d->xref_cap);
+    memset(nc + d->xref_cap, 0, (ncap - d->xref_cap) * sizeof(pdf_obj *));
+    memset(nr + d->xref_cap, 0, ncap - d->xref_cap);
+    d->xref = nx;
+    d->xref_present = np;
+    d->cache = nc;
+    d->resolving = nr;
+    d->xref_cap = ncap;
+    return true;
+}
+
+static void xref_set(parsed_pdf *d, int num, int typ, int64_t off, int gen, bool overwrite) {
+    if (!xref_ensure(d, num)) return;
+    if (!overwrite && d->xref_present[num]) return;
+    d->xref[num].typ = typ;
+    d->xref[num].off = off;
+    d->xref[num].gen = gen;
+    d->xref_present[num] = 1;
+}
+
+static pdf_obj *doc_get_object(parsed_pdf *d, int num, int depth);
+static pdf_obj *doc_resolve(parsed_pdf *d, pdf_obj *o, int depth);
+
+/* ============================================================
+   PDF Lexer / Parser
+   ============================================================ */
+static inline bool is_ws(uint8_t b) {
+    return b == 0x00 || b == 0x09 || b == 0x0a || b == 0x0c || b == 0x0d || b == 0x20;
+}
+
+static inline bool is_delim(uint8_t b) {
+    return b == '(' || b == ')' || b == '<' || b == '>' ||
+           b == '[' || b == ']' || b == '{' || b == '}' || b == '/' || b == '%';
+}
+
+typedef struct {
+    const uint8_t *data;
+    size_t len;
+    size_t pos;
+    pv_arena *arena;
+    parsed_pdf *doc;
+} parser;
+
+static void p_skip(parser *p) {
+    while (p->pos < p->len) {
+        uint8_t b = p->data[p->pos];
+        if (is_ws(b)) { p->pos++; continue; }
+        if (b == '%') {
+            p->pos++;
+            while (p->pos < p->len && p->data[p->pos] != '\n' && p->data[p->pos] != '\r') p->pos++;
+            continue;
+        }
+        break;
+    }
+}
+
+static size_t p_word(parser *p, char *buf, size_t cap) {
+    p_skip(p);
+    size_t start = p->pos;
+    while (p->pos < p->len && !is_ws(p->data[p->pos]) && !is_delim(p->data[p->pos])) p->pos++;
+    size_t n = p->pos - start;
+    if (buf && cap > 0) {
+        size_t c = n < cap - 1 ? n : cap - 1;
+        if (c) memcpy(buf, p->data + start, c);
+        buf[c] = '\0';
+    }
+    return n;
+}
+
+static pdf_obj *p_parse_obj(parser *p, int depth);
+
+static pdf_obj *p_parse_literal_string(parser *p) {
+    p->pos++; /* skip '(' */
+    bytebuf bb = {0};
+    int depth = 1;
+    while (p->pos < p->len && depth > 0) {
+        uint8_t ch = p->data[p->pos++];
+        if (ch == '\\') {
+            if (p->pos >= p->len) break;
+            uint8_t e = p->data[p->pos++];
+            switch (e) {
+                case 'n': bb_putc(&bb, '\n'); break;
+                case 'r': bb_putc(&bb, '\r'); break;
+                case 't': bb_putc(&bb, '\t'); break;
+                case 'b': bb_putc(&bb, '\b'); break;
+                case 'f': bb_putc(&bb, '\f'); break;
+                case '(': case ')': case '\\': bb_putc(&bb, e); break;
+                case '\r': if (p->pos < p->len && p->data[p->pos] == '\n') p->pos++; break;
+                case '\n': break;
+                default:
+                    if (e >= '0' && e <= '7') {
+                        int oct = e - '0';
+                        for (int k = 0; k < 2 && p->pos < p->len; k++) {
+                            uint8_t c = p->data[p->pos];
+                            if (c < '0' || c > '7') break;
+                            oct = oct * 8 + (c - '0');
+                            p->pos++;
+                        }
+                        bb_putc(&bb, (uint8_t)(oct & 0xff));
+                    } else {
+                        bb_putc(&bb, e);
+                    }
+                    break;
+            }
+            continue;
+        }
+        if (ch == '(') { depth++; bb_putc(&bb, ch); continue; }
+        if (ch == ')') { depth--; if (depth > 0) bb_putc(&bb, ch); continue; }
+        if (ch == '\r') {
+            if (p->pos < p->len && p->data[p->pos] == '\n') p->pos++;
+            bb_putc(&bb, '\n');
+            continue;
+        }
+        bb_putc(&bb, ch);
+    }
+    pdf_obj *o = obj_string(p->arena, bb.data, bb.len, false);
+    free(bb.data);
+    return o;
+}
+
+static int hex_val(uint8_t c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static pdf_obj *p_parse_hex_string(parser *p) {
+    p->pos++; /* skip '<' */
+    bytebuf bb = {0};
+    int hi = -1;
+    while (p->pos < p->len) {
+        uint8_t ch = p->data[p->pos++];
+        if (ch == '>') break;
+        if (is_ws(ch)) continue;
+        int hv = hex_val(ch);
+        if (hv < 0) continue;
+        if (hi < 0) hi = hv;
+        else { bb_putc(&bb, (uint8_t)((hi << 4) | hv)); hi = -1; }
+    }
+    if (hi >= 0) bb_putc(&bb, (uint8_t)(hi << 4));
+    pdf_obj *o = obj_string(p->arena, bb.data, bb.len, true);
+    free(bb.data);
+    return o;
+}
+
+static pdf_obj *p_parse_array(parser *p, int depth) {
+    p->pos++; /* skip '[' */
+    pdf_obj *arr = obj_array(p->arena);
+    if (!arr) return NULL;
+    for (;;) {
+        p_skip(p);
+        if (p->pos >= p->len) return NULL;
+        if (p->data[p->pos] == ']') { p->pos++; return arr; }
+        pdf_obj *item = p_parse_obj(p, depth + 1);
+        if (!item) return NULL;
+        if (!arr_push(p->arena, arr, item)) return NULL;
+    }
+}
+
+static pdf_obj *p_parse_dict(parser *p, int depth) {
+    p->pos += 2; /* skip '<<' */
+    pdf_obj *d = obj_dict(p->arena);
+    if (!d) return NULL;
+    for (;;) {
+        p_skip(p);
+        if (p->pos + 1 < p->len && p->data[p->pos] == '>' && p->data[p->pos + 1] == '>') {
+            p->pos += 2;
+            return d;
+        }
+        if (p->pos >= p->len) return NULL;
+        pdf_obj *k = p_parse_obj(p, depth + 1);
+        if (!k || k->type != OBJ_NAME) return NULL;
+        pdf_obj *v = p_parse_obj(p, depth + 1);
+        if (!v) return NULL;
+        if (!dict_set(p->arena, d, k->v.str, v)) return NULL;
+    }
+}
+
+static const uint8_t *find_bytes(const uint8_t *hay, size_t hay_len, const char *needle) {
+    size_t nlen = strlen(needle);
+    if (nlen == 0 || nlen > hay_len) return NULL;
+    for (size_t i = 0; i + nlen <= hay_len; i++) {
+        if (hay[i] == (uint8_t)needle[0] && memcmp(hay + i, needle, nlen) == 0) return hay + i;
+    }
+    return NULL;
+}
+
+static const uint8_t *rfind_bytes(const uint8_t *hay, size_t hay_len, const char *needle) {
+    size_t nlen = strlen(needle);
+    if (nlen == 0 || nlen > hay_len) return NULL;
+    for (size_t i = hay_len - nlen + 1; i-- > 0; ) {
+        if (hay[i] == (uint8_t)needle[0] && memcmp(hay + i, needle, nlen) == 0) return hay + i;
+    }
+    return NULL;
+}
+
+static pdf_obj *p_parse_stream(parser *p, pdf_obj *dict, int depth) {
+    p->pos += 6; /* skip "stream" */
+    if (p->pos < p->len && p->data[p->pos] == '\r') {
+        p->pos++;
+        if (p->pos < p->len && p->data[p->pos] == '\n') p->pos++;
+    } else if (p->pos < p->len && p->data[p->pos] == '\n') {
+        p->pos++;
+    }
+
+    size_t start = p->pos;
+    int64_t length = -1;
+    pdf_obj *lv = dict_get(dict, "Length");
+    if (lv) {
+        if (lv->type == OBJ_INT) {
+            length = lv->v.i;
+        } else if (lv->type == OBJ_REF && p->doc) {
+            pdf_obj *res = doc_get_object(p->doc, lv->v.ref.num, depth + 1);
+            if (res && res->type == OBJ_INT) length = res->v.i;
+        }
+    }
+
+    const uint8_t *body = NULL;
+    size_t body_len = 0;
+    if (length >= 0 && start + (size_t)length <= p->len) {
+        size_t end = start + (size_t)length;
+        size_t check = p->len - end;
+        if (check > 24) check = 24;
+        const uint8_t *es = find_bytes(p->data + end, check, "endstream");
+        if (es) {
+            body = p->data + start;
+            body_len = (size_t)length;
+            p->pos = (size_t)(es - p->data) + 9;
+        }
+    }
+
+    if (!body) {
+        const uint8_t *es = find_bytes(p->data + start, p->len - start, "endstream");
+        if (!es) return NULL;
+        size_t end = (size_t)(es - p->data);
+        if (end > start && p->data[end - 1] == '\n') {
+            end--;
+            if (end > start && p->data[end - 1] == '\r') end--;
+        } else if (end > start && p->data[end - 1] == '\r') {
+            end--;
+        }
+        body = p->data + start;
+        body_len = end - start;
+        p->pos = (size_t)(es - p->data) + 9;
+    }
+
+    pdf_obj *o = (pdf_obj *)arena_calloc(p->arena, sizeof(pdf_obj));
+    if (!o) return NULL;
+    o->type = OBJ_STREAM;
+    o->v.stm.dict = dict;
+    o->v.stm.data = arena_memdup(p->arena, body, body_len);
+    o->v.stm.len = body_len;
+    return o;
+}
+
+static bool parse_strict_int(const char *s, int64_t *out) {
+    if (!s || !s[0]) return false;
+    char *end = NULL;
+    long long v = strtoll(s, &end, 10);
+    if (end == s || *end != '\0') return false;
+    *out = (int64_t)v;
+    return true;
+}
+
+static bool parse_strict_real(const char *s) {
+    if (!s || !s[0]) return false;
+    char *end = NULL;
+    (void)strtod(s, &end);
+    return end != s && *end == '\0';
+}
+
+static pdf_obj *p_parse_obj(parser *p, int depth) {
+    if (depth > 128) return NULL;
+    p_skip(p);
+    if (p->pos >= p->len) return NULL;
+    uint8_t b = p->data[p->pos];
+    if (b == '/') {
+        p->pos++;
+        size_t st = p->pos;
+        while (p->pos < p->len && !is_ws(p->data[p->pos]) && !is_delim(p->data[p->pos])) p->pos++;
+        return obj_name(p->arena, (const char *)(p->data + st), p->pos - st);
+    }
+    if (b == '(') return p_parse_literal_string(p);
+    if (b == '<') {
+        if (p->pos + 1 < p->len && p->data[p->pos + 1] == '<') {
+            pdf_obj *d = p_parse_dict(p, depth);
+            if (!d) return NULL;
+            size_t save = p->pos;
+            p_skip(p);
+            if (p->pos + 6 <= p->len && memcmp(p->data + p->pos, "stream", 6) == 0 &&
+                (p->pos + 6 == p->len || p->data[p->pos + 6] == '\r' || p->data[p->pos + 6] == '\n')) {
+                return p_parse_stream(p, d, depth);
+            }
+            p->pos = save;
+            return d;
+        }
+        return p_parse_hex_string(p);
+    }
+    if (b == '[') return p_parse_array(p, depth);
+
+    char w[128];
+    size_t wn = p_word(p, w, sizeof(w));
+    if (wn == 0) return NULL;
+    if (strcmp(w, "null") == 0) return obj_null(p->arena);
+    if (strcmp(w, "true") == 0) return obj_bool(p->arena, true);
+    if (strcmp(w, "false") == 0) return obj_bool(p->arena, false);
+
+    int64_t iv = 0;
+    if (parse_strict_int(w, &iv)) {
+        size_t save = p->pos;
+        char w2[64], w3[16];
+        int64_t gv = 0;
+        if (p_word(p, w2, sizeof(w2)) > 0 && parse_strict_int(w2, &gv) && gv >= 0 &&
+            p_word(p, w3, sizeof(w3)) == 1 && w3[0] == 'R' && iv >= 0) {
+            return obj_ref(p->arena, (int)iv, (int)gv);
+        }
+        p->pos = save;
+        return obj_int(p->arena, iv);
+    }
+    if (parse_strict_real(w)) return obj_real(p->arena, w, strlen(w));
+    return obj_name(p->arena, w, strlen(w));
+}
+
+/* ============================================================
+   Stream Decompression Helper (handles single OR array /Filter & /DecodeParms)
+   ============================================================ */
+static bool is_flate_filter(parsed_pdf *doc, pdf_obj *dict, pdf_obj **out_dp) {
+    *out_dp = NULL;
+    pdf_obj *f = doc_resolve(doc, dict_get(dict, "Filter"), 0);
+    if (!f) return false;
+    bool flate = false;
+    if (f->type == OBJ_NAME && strcmp(f->v.str, "FlateDecode") == 0) {
+        flate = true;
+        *out_dp = doc_resolve(doc, dict_get(dict, "DecodeParms"), 0);
+    } else if (f->type == OBJ_ARRAY && f->v.arr.len == 1) {
+        pdf_obj *f0 = doc_resolve(doc, f->v.arr.items[0], 0);
+        if (f0 && f0->type == OBJ_NAME && strcmp(f0->v.str, "FlateDecode") == 0) {
+            flate = true;
+            pdf_obj *dp = doc_resolve(doc, dict_get(dict, "DecodeParms"), 0);
+            if (dp && dp->type == OBJ_ARRAY && dp->v.arr.len >= 1) {
+                *out_dp = doc_resolve(doc, dp->v.arr.items[0], 0);
+            } else {
+                *out_dp = dp;
+            }
+        }
+    }
+    return flate;
+}
+
+static bool decompress_stream_bytes(parsed_pdf *doc, pdf_obj *dict,
+                                    const uint8_t *in, size_t in_len,
+                                    uint8_t **out, size_t *out_len) {
+    pdf_obj *dp = NULL;
+    if (!is_flate_filter(doc, dict, &dp)) {
+        uint8_t *cp = (uint8_t *)malloc(in_len ? in_len : 1);
+        if (!cp) return false;
+        if (in_len) memcpy(cp, in, in_len);
+        *out = cp;
+        *out_len = in_len;
+        return true;
+    }
+
+    uint8_t *inflated = NULL;
+    size_t inflated_len = 0;
+    if (!pv_zlib_decompress(in, in_len, &inflated, &inflated_len)) return false;
+
+    int64_t pred = 1, cols = 1, colors = 1, bpc = 8;
+    if (dp && dp->type == OBJ_DICT) {
+        dict_get_int(dp, "Predictor", &pred);
+        dict_get_int(dp, "Columns", &cols);
+        dict_get_int(dp, "Colors", &colors);
+        dict_get_int(dp, "BitsPerComponent", &bpc);
+    }
+    if (pred <= 1) {
+        *out = inflated;
+        *out_len = inflated_len;
+        return true;
+    }
+    bool ok = pv_unpredict(inflated, inflated_len, (int)pred, (int)cols, (int)colors, (int)bpc, out, out_len);
+    free(inflated);
+    return ok;
+}
+
+/* ============================================================
+   Per-Object Decryption Helper (for reading encrypted /ObjStm & objects)
+   ============================================================ */
+static bool decrypt_raw_buffer(const pdf_decrypt_ctx *dc, int obj_num, int gen_num,
+                               const uint8_t *in, size_t in_len,
+                               uint8_t **out, size_t *out_len) {
+    if (!dc || !dc->active) return false;
+    if (dc->V == 5) {
+        return pv_aes_cbc_decrypt_iv_pad(dc->file_key, 32, in, in_len, out, out_len);
+    }
+    uint8_t okey[16];
+    size_t okey_len = pv_legacy_object_key(dc->file_key, dc->file_key_len, obj_num, gen_num, dc->is_aes, okey);
+    bool ok = false;
+    if (dc->is_aes) {
+        ok = pv_aes_cbc_decrypt_iv_pad(okey, okey_len, in, in_len, out, out_len);
+    } else {
+        uint8_t *buf = (uint8_t *)malloc(in_len ? in_len : 1);
+        if (buf) {
+            if (in_len) pv_rc4(okey, okey_len, in, in_len, buf);
+            *out = buf;
+            *out_len = in_len;
+            ok = true;
+        }
+    }
+    pv_secure_zero(okey, sizeof(okey));
+    return ok;
+}
+
+static bool has_identity_crypt_filter(const pdf_obj *stm_dict) {
+    pdf_obj *f = dict_get(stm_dict, "Filter");
+    bool is_crypt = false;
+    if (f && f->type == OBJ_NAME && strcmp(f->v.str, "Crypt") == 0) is_crypt = true;
+    else if (f && f->type == OBJ_ARRAY && f->v.arr.len > 0 &&
+             f->v.arr.items[0]->type == OBJ_NAME && strcmp(f->v.arr.items[0]->v.str, "Crypt") == 0)
+        is_crypt = true;
+    if (!is_crypt) return false;
+
+    pdf_obj *dp = dict_get(stm_dict, "DecodeParms");
+    if (dp && dp->type == OBJ_ARRAY && dp->v.arr.len > 0) dp = dp->v.arr.items[0];
+    if (dp && dp->type == OBJ_DICT) {
+        const char *name = dict_get_name(dp, "Name");
+        return !name || strcmp(name, "Identity") == 0;
+    }
+    return true;
+}
+
+static bool decrypt_obj_in_place(pv_arena *a, const pdf_decrypt_ctx *dc, int obj_num, int gen_num,
+                                 pdf_obj *o, int depth) {
+    if (!o || depth > 128) return true;
+    switch (o->type) {
+        case OBJ_STRING: {
+            uint8_t *plain = NULL;
+            size_t plain_len = 0;
+            if (!decrypt_raw_buffer(dc, obj_num, gen_num, o->v.s.data, o->v.s.len, &plain, &plain_len))
+                return false;
+            o->v.s.data = arena_memdup(a, plain, plain_len);
+            o->v.s.len = plain_len;
+            o->v.s.is_hex = true;
+            free(plain);
+            return true;
+        }
+        case OBJ_ARRAY:
+            for (size_t i = 0; i < o->v.arr.len; i++) {
+                if (!decrypt_obj_in_place(a, dc, obj_num, gen_num, o->v.arr.items[i], depth + 1))
+                    return false;
+            }
+            return true;
+        case OBJ_DICT:
+            for (size_t i = 0; i < o->v.dict.len; i++) {
+                if (!decrypt_obj_in_place(a, dc, obj_num, gen_num, o->v.dict.items[i].val, depth + 1))
+                    return false;
+            }
+            return true;
+        case OBJ_STREAM: {
+            const char *typ = dict_get_name(o->v.stm.dict, "Type");
+            if (typ && strcmp(typ, "XRef") == 0) return true;
+            if (!dc->encrypt_metadata && typ && strcmp(typ, "Metadata") == 0) return true;
+            if (!decrypt_obj_in_place(a, dc, obj_num, gen_num, o->v.stm.dict, depth + 1))
+                return false;
+            if (!has_identity_crypt_filter(o->v.stm.dict)) {
+                uint8_t *plain = NULL;
+                size_t plain_len = 0;
+                if (!decrypt_raw_buffer(dc, obj_num, gen_num, o->v.stm.data, o->v.stm.len, &plain, &plain_len))
+                    return false;
+                o->v.stm.data = arena_memdup(a, plain, plain_len);
+                o->v.stm.len = plain_len;
+                dict_set(a, o->v.stm.dict, "Length", obj_int(a, (int64_t)plain_len));
+                free(plain);
+            }
+            return true;
+        }
+        default:
+            return true;
+    }
+}
+
+/* ============================================================
+   XRef Loading + Fallback Repair Scanner + /ObjStm (/Extends & Encrypted)
+   ============================================================ */
+static int64_t read_be(const uint8_t *p, int w) {
+    int64_t v = 0;
+    for (int i = 0; i < w; i++) v = (v << 8) | p[i];
+    return v;
+}
+
+static bool load_xref_at(parsed_pdf *d, int64_t offset, int depth) {
+    if (depth > 32 || offset < 0 || (size_t)offset >= d->len) return false;
+    parser p = { d->data, d->len, (size_t)offset, &d->arena, d };
+    p_skip(&p);
+
+    if (p.pos + 4 <= p.len && memcmp(p.data + p.pos, "xref", 4) == 0 &&
+        (p.pos + 4 == p.len || is_ws(p.data[p.pos + 4]))) {
+        p.pos += 4;
+        for (;;) {
+            char w1[64];
+            if (p_word(&p, w1, sizeof(w1)) == 0 || strcmp(w1, "trailer") == 0) break;
+            char w2[64];
+            if (p_word(&p, w2, sizeof(w2)) == 0) return false;
+            int64_t first = 0, cnt = 0;
+            if (!parse_strict_int(w1, &first) || !parse_strict_int(w2, &cnt) || cnt < 0 || cnt > 2000000)
+                return false;
+            for (int64_t i = 0; i < cnt; i++) {
+                char ow[32], gw[16], fw[8];
+                if (!p_word(&p, ow, sizeof(ow)) || !p_word(&p, gw, sizeof(gw)) || !p_word(&p, fw, sizeof(fw)))
+                    return false;
+                int64_t ov = 0, gv = 0;
+                parse_strict_int(ow, &ov);
+                parse_strict_int(gw, &gv);
+                xref_set(d, (int)(first + i), (fw[0] == 'n') ? 1 : 0, ov, (int)gv, false);
+            }
+        }
+        pdf_obj *tr = p_parse_obj(&p, 0);
+        if (!tr || tr->type != OBJ_DICT) return false;
+        if (!d->trailer) d->trailer = tr;
+
+        int64_t xstm = 0, prev = 0;
+        if (dict_get_int(tr, "XRefStm", &xstm)) (void)load_xref_at(d, xstm, depth + 1);
+        if (dict_get_int(tr, "Prev", &prev)) return load_xref_at(d, prev, depth + 1);
+        return true;
+    }
+
+    /* PDF 1.5+ Cross-Reference Stream */
+    char n_w[32], g_w[16], kw[16];
+    if (!p_word(&p, n_w, sizeof(n_w)) || !p_word(&p, g_w, sizeof(g_w)) ||
+        !p_word(&p, kw, sizeof(kw)) || strcmp(kw, "obj") != 0)
+        return false;
+
+    pdf_obj *obj = p_parse_obj(&p, 0);
+    if (!obj || obj->type != OBJ_STREAM) return false;
+    pdf_obj *sd = obj->v.stm.dict;
+
+    uint8_t *raw = NULL;
+    size_t raw_len = 0;
+    if (!decompress_stream_bytes(d, sd, obj->v.stm.data, obj->v.stm.len, &raw, &raw_len))
+        return false;
+    if (!d->trailer) d->trailer = sd;
+
+    pdf_obj *w_arr = dict_get(sd, "W");
+    if (!w_arr || w_arr->type != OBJ_ARRAY || w_arr->v.arr.len < 3) { free(raw); return false; }
+    int w0 = (int)w_arr->v.arr.items[0]->v.i;
+    int w1 = (int)w_arr->v.arr.items[1]->v.i;
+    int w2 = (int)w_arr->v.arr.items[2]->v.i;
+    int esz = w0 + w1 + w2;
+    if (w0 < 0 || w1 < 0 || w2 < 0 || esz <= 0 || esz > 32) { free(raw); return false; }
+
+    int64_t size_val = 0;
+    dict_get_int(sd, "Size", &size_val);
+
+    pdf_obj *idx_arr = dict_get(sd, "Index");
+    size_t cursor = 0;
+    if (idx_arr && idx_arr->type == OBJ_ARRAY && idx_arr->v.arr.len >= 2) {
+        for (size_t i = 0; i + 1 < idx_arr->v.arr.len; i += 2) {
+            int first = (int)idx_arr->v.arr.items[i]->v.i;
+            int cnt = (int)idx_arr->v.arr.items[i + 1]->v.i;
+            for (int j = 0; j < cnt && cursor + (size_t)esz <= raw_len; j++) {
+                int typ = w0 > 0 ? (int)read_be(raw + cursor, w0) : 1;
+                int64_t f1 = w1 > 0 ? read_be(raw + cursor + w0, w1) : 0;
+                int f2 = w2 > 0 ? (int)read_be(raw + cursor + w0 + w1, w2) : 0;
+                cursor += (size_t)esz;
+                xref_set(d, first + j, typ, f1, f2, false);
+            }
+        }
+    } else {
+        for (int64_t j = 0; j < size_val && cursor + (size_t)esz <= raw_len; j++) {
+            int typ = w0 > 0 ? (int)read_be(raw + cursor, w0) : 1;
+            int64_t f1 = w1 > 0 ? read_be(raw + cursor + w0, w1) : 0;
+            int f2 = w2 > 0 ? (int)read_be(raw + cursor + w0 + w1, w2) : 0;
+            cursor += (size_t)esz;
+            xref_set(d, (int)j, typ, f1, f2, false);
+        }
+    }
+    free(raw);
+
+    int64_t prev = 0;
+    if (dict_get_int(sd, "Prev", &prev)) return load_xref_at(d, prev, depth + 1);
+    return true;
+}
+
+/* Fallback XRef Repair Scanner for malformed/scanner PDFs with broken offsets */
+static void repair_xref_scan(parsed_pdf *d) {
+    if (d->repaired) return;
+    d->repaired = true;
+
+    for (size_t pos = 0; pos + 6 < d->len; pos++) {
+        if (pos > 0 && d->data[pos - 1] != '\n' && d->data[pos - 1] != '\r' && d->data[pos - 1] != ' ')
+            continue;
+        if (!isdigit(d->data[pos])) continue;
+
+        size_t i = pos;
+        int64_t num = 0;
+        while (i < d->len && isdigit(d->data[i]) && num < 4000000) {
+            num = num * 10 + (d->data[i++] - '0');
+        }
+        if (i >= d->len || d->data[i] != ' ') continue;
+        while (i < d->len && d->data[i] == ' ') i++;
+        if (i >= d->len || !isdigit(d->data[i])) continue;
+        int64_t gen = 0;
+        while (i < d->len && isdigit(d->data[i]) && gen < 65536) {
+            gen = gen * 10 + (d->data[i++] - '0');
+        }
+        if (i >= d->len || d->data[i] != ' ') continue;
+        while (i < d->len && d->data[i] == ' ') i++;
+        if (i + 3 <= d->len && memcmp(d->data + i, "obj", 3) == 0 &&
+            (i + 3 == d->len || is_ws(d->data[i + 3]) || is_delim(d->data[i + 3]))) {
+            xref_set(d, (int)num, 1, (int64_t)pos, (int)gen, true);
+        }
+    }
+
+    if (!d->trailer) {
+        const uint8_t *tr = rfind_bytes(d->data, d->len, "trailer");
+        if (tr) {
+            parser p = { d->data, d->len, (size_t)(tr - d->data) + 7, &d->arena, d };
+            pdf_obj *o = p_parse_obj(&p, 0);
+            if (o && o->type == OBJ_DICT) d->trailer = o;
+        }
+    }
+}
+
+static objstm_cache_entry *load_objstm(parsed_pdf *d, int stm_num, int depth) {
+    if (depth > 16) return NULL;
+    for (size_t i = 0; i < d->stms_len; i++) {
+        if (d->stms[i].stm_num == stm_num) return &d->stms[i];
+    }
+
+    pdf_obj *stm_obj = doc_get_object(d, stm_num, depth + 1);
+    if (!stm_obj || stm_obj->type != OBJ_STREAM) return NULL;
+
+    /* NOTE: If d->dec.active is true, doc_get_object ALREADY decrypted stm_obj's stream bytes
+       before returning it! That is why encrypted Adobe Acrobat / QPDF /ObjStm streams work cleanly! */
+    uint8_t *body = NULL;
+    size_t body_len = 0;
+    if (!decompress_stream_bytes(d, stm_obj->v.stm.dict, stm_obj->v.stm.data, stm_obj->v.stm.len,
+                                 &body, &body_len))
+        return NULL;
+
+    int64_t n_obj = 0, first_off = 0;
+    if (!dict_get_int(stm_obj->v.stm.dict, "N", &n_obj) ||
+        !dict_get_int(stm_obj->v.stm.dict, "First", &first_off) ||
+        n_obj < 0 || n_obj > 500000 || first_off < 0 || (size_t)first_off > body_len) {
+        free(body);
+        return NULL;
+    }
+
+    int *nums = (int *)malloc((size_t)(n_obj ? n_obj : 1) * sizeof(int));
+    int *offs = (int *)malloc((size_t)(n_obj ? n_obj : 1) * sizeof(int));
+    if (!nums || !offs) { free(nums); free(offs); free(body); return NULL; }
+
+    parser hp = { body, (size_t)first_off, 0, &d->arena, d };
+    size_t parsed_cnt = 0;
+    for (int64_t i = 0; i < n_obj; i++) {
+        char nw[32], ow[32];
+        int64_t nv = 0, ov = 0;
+        if (!p_word(&hp, nw, sizeof(nw)) || !p_word(&hp, ow, sizeof(ow)) ||
+            !parse_strict_int(nw, &nv) || !parse_strict_int(ow, &ov))
+            break;
+        nums[parsed_cnt] = (int)nv;
+        offs[parsed_cnt] = (int)ov;
+        parsed_cnt++;
+    }
+
+    stm_item *items = (stm_item *)calloc(parsed_cnt ? parsed_cnt : 1, sizeof(stm_item));
+    size_t item_cnt = 0;
+    if (items) {
+        for (size_t i = 0; i < parsed_cnt; i++) {
+            int64_t abs_pos = first_off + offs[i];
+            if (abs_pos < 0 || (size_t)abs_pos >= body_len) continue;
+            parser op = { body, body_len, (size_t)abs_pos, &d->arena, d };
+            pdf_obj *o = p_parse_obj(&op, depth + 1);
+            if (o) {
+                items[item_cnt].obj_num = nums[i];
+                items[item_cnt].obj = o;
+                item_cnt++;
+            }
+        }
+    }
+    free(nums);
+    free(offs);
+    free(body);
+
+    if (d->stms_len >= d->stms_cap) {
+        size_t ncap = d->stms_cap ? d->stms_cap * 2 : 8;
+        objstm_cache_entry *ns = (objstm_cache_entry *)realloc(d->stms, ncap * sizeof(objstm_cache_entry));
+        if (!ns) { free(items); return NULL; }
+        d->stms = ns;
+        d->stms_cap = ncap;
+    }
+    size_t slot = d->stms_len++;
+    d->stms[slot].stm_num = stm_num;
+    d->stms[slot].items = items;
+    d->stms[slot].count = item_cnt;
+
+    /* Handle /Extends chain if present */
+    pdf_obj *ext = dict_get(stm_obj->v.stm.dict, "Extends");
+    if (ext && ext->type == OBJ_REF) {
+        (void)load_objstm(d, ext->v.ref.num, depth + 1);
+    }
+
+    return &d->stms[slot];
+}
+
+static pdf_obj *doc_get_object(parsed_pdf *d, int num, int depth) {
+    if (depth > 128 || num <= 0 || (size_t)num >= d->xref_cap) return NULL;
+    if (d->cache[num]) return d->cache[num];
+    if (d->resolving[num]) return NULL;
+    if (!d->xref_present[num] || d->xref[num].typ == 0) return NULL;
+
+    d->resolving[num] = 1;
+    pdf_obj *result = NULL;
+    xref_entry ent = d->xref[num];
+
+    if (ent.typ == 1) {
+        bool valid_hdr = false;
+        if (ent.off >= 0 && (size_t)ent.off < d->len) {
+            parser p = { d->data, d->len, (size_t)ent.off, &d->arena, d };
+            char nw[32], gw[16], kw[16];
+            if (p_word(&p, nw, sizeof(nw)) && p_word(&p, gw, sizeof(gw)) &&
+                p_word(&p, kw, sizeof(kw)) && strcmp(kw, "obj") == 0) {
+                valid_hdr = true;
+                result = p_parse_obj(&p, depth + 1);
+            }
+        }
+        if (!valid_hdr && !d->repaired) {
+            d->resolving[num] = 0;
+            repair_xref_scan(d);
+            return doc_get_object(d, num, depth + 1);
+        }
+        /* Decrypt top-level indirect object when decrypt context is active (skip /Encrypt itself) */
+        if (result && d->dec.active && num != d->dec.encrypt_obj_num) {
+            if (!decrypt_obj_in_place(&d->arena, &d->dec, num, ent.gen, result, 0)) {
+                result = NULL;
+            }
+        }
+    } else if (ent.typ == 2) {
+        /* Objects inside an /ObjStm are NOT individually encrypted per ISO 32000-2 §7.6.1 */
+        objstm_cache_entry *ce = load_objstm(d, (int)ent.off, depth + 1);
+        if (ce) {
+            for (size_t i = 0; i < ce->count; i++) {
+                if (ce->items[i].obj_num == num) { result = ce->items[i].obj; break; }
+            }
+            /* Check /Extends cache entries if not in primary stream */
+            if (!result) {
+                for (size_t s = 0; s < d->stms_len && !result; s++) {
+                    for (size_t i = 0; i < d->stms[s].count; i++) {
+                        if (d->stms[s].items[i].obj_num == num) { result = d->stms[s].items[i].obj; break; }
+                    }
+                }
+            }
+        }
+    }
+
+    d->resolving[num] = 0;
+    if (result) d->cache[num] = result;
+    return result;
+}
+
+static pdf_obj *doc_resolve(parsed_pdf *d, pdf_obj *o, int depth) {
+    if (o && o->type == OBJ_REF) return doc_get_object(d, o->v.ref.num, depth + 1);
+    return o;
+}
+
+static bool parse_pdf_doc(const uint8_t *data, size_t len, parsed_pdf *d, char *err_buf, size_t err_cap) {
+    memset(d, 0, sizeof(*d));
+    arena_init(&d->arena);
+    if (!data || len < 16) { set_err(err_buf, err_cap, "File is too small to be a valid PDF."); return false; }
+
+    size_t head_scan = len < 1024 ? len : 1024;
+    const uint8_t *hdr = find_bytes(data, head_scan, "%PDF-");
+    if (!hdr) { set_err(err_buf, err_cap, "Missing %PDF- header (not a valid PDF)."); return false; }
+
+    size_t skip = (size_t)(hdr - data);
+    d->data = data + skip;
+    d->len = len - skip;
+    if (d->len >= 8) {
+        snprintf(d->version, sizeof(d->version), "%.3s", (const char *)(d->data + 5));
+    } else {
+        strcpy(d->version, "1.7");
+    }
+
+    size_t tail_start = d->len > 8192 ? d->len - 8192 : 0;
+    const uint8_t *sx = rfind_bytes(d->data + tail_start, d->len - tail_start, "startxref");
+    if (!sx) sx = rfind_bytes(d->data, d->len, "startxref");
+
+    bool xref_ok = false;
+    if (sx) {
+        parser p = { d->data, d->len, (size_t)(sx - d->data) + 9, &d->arena, d };
+        char ow[32];
+        int64_t xoff = -1;
+        if (p_word(&p, ow, sizeof(ow)) && parse_strict_int(ow, &xoff) && xoff >= 0 && (size_t)xoff < d->len) {
+            xref_ok = load_xref_at(d, xoff, 0);
+        }
+    }
+    if (!xref_ok || !d->trailer) {
+        repair_xref_scan(d);
+    }
+    if (!d->trailer) {
+        set_err(err_buf, err_cap, "Could not locate PDF trailer or cross-reference table.");
+        parsed_pdf_free(d);
+        return false;
+    }
+    return true;
+}
+
+/* ============================================================
+   Authenticate & Activate Universal Decryption on a parsed_pdf
+   ============================================================ */
+static bool setup_doc_decryption(parsed_pdf *d, const char *password,
+                                 const char **out_role, char *err_buf, size_t err_cap) {
+    pdf_obj *enc_ref = dict_get(d->trailer, "Encrypt");
+    if (!enc_ref) return true;
+
+    int enc_num = (enc_ref->type == OBJ_REF) ? enc_ref->v.ref.num : -1;
+    pdf_obj *enc = doc_resolve(d, enc_ref, 0);
+    if (!enc || enc->type != OBJ_DICT) {
+        set_err(err_buf, err_cap, "Malformed /Encrypt dictionary.");
+        return false;
+    }
+
+    int64_t V = 0, R = 0, P = 0, L = 0;
+    dict_get_int(enc, "V", &V);
+    dict_get_int(enc, "R", &R);
+    dict_get_int(enc, "P", &P);
+    dict_get_int(enc, "Length", &L);
+    if (L == 0) L = (V == 1) ? 40 : (V == 5 ? 256 : 128);
+
+    bool enc_meta = true;
+    pdf_obj *em = dict_get(enc, "EncryptMetadata");
+    if (em && em->type == OBJ_BOOL) enc_meta = em->v.b;
+
+    const char *cfm = NULL;
+    pdf_obj *cf = doc_resolve(d, dict_get(enc, "CF"), 0);
+    if (cf && cf->type == OBJ_DICT) {
+        pdf_obj *std = doc_resolve(d, dict_get(cf, "StdCF"), 0);
+        if (std && std->type == OBJ_DICT) cfm = dict_get_name(std, "CFM");
+    }
+
+    pdf_obj *U = dict_get(enc, "U");
+    pdf_obj *O = dict_get(enc, "O");
+    pdf_obj *UE = dict_get(enc, "UE");
+    pdf_obj *OE = dict_get(enc, "OE");
+    pdf_obj *Perms = dict_get(enc, "Perms");
+
+    const char *pw = password ? password : "";
+    const char *role = NULL;
+    pdf_decrypt_ctx dc;
+    memset(&dc, 0, sizeof(dc));
+    dc.V = (int)V;
+    dc.R = (int)R;
+    dc.encrypt_metadata = enc_meta;
+    dc.encrypt_obj_num = enc_num;
+
+    if (V == 5 && R == 6) {
+        if (!U || U->type != OBJ_STRING || U->v.s.len < 48 ||
+            !O || O->type != OBJ_STRING || O->v.s.len < 48 ||
+            !UE || UE->type != OBJ_STRING || UE->v.s.len != 32 ||
+            !OE || OE->type != OBJ_STRING || OE->v.s.len != 32) {
+            set_err(err_buf, err_cap, "Malformed AES-256 R=6 /Encrypt entries.");
+            return false;
+        }
+        const uint8_t *perms_ptr = (Perms && Perms->type == OBJ_STRING) ? Perms->v.s.data : NULL;
+        size_t perms_len = (Perms && Perms->type == OBJ_STRING) ? Perms->v.s.len : 0;
+        if (!pv_r6_authenticate(U->v.s.data, O->v.s.data, UE->v.s.data, OE->v.s.data,
+                                perms_ptr, perms_len, pw, dc.file_key, &role)) {
+            set_err(err_buf, err_cap, "Incorrect password.");
+            return false;
+        }
+        dc.file_key_len = 32;
+        dc.is_aes = true;
+    } else if (V == 5 && R == 5) {
+        if (!U || U->type != OBJ_STRING || U->v.s.len < 48 ||
+            !O || O->type != OBJ_STRING || O->v.s.len < 48 ||
+            !UE || UE->type != OBJ_STRING || UE->v.s.len != 32 ||
+            !OE || OE->type != OBJ_STRING || OE->v.s.len != 32) {
+            set_err(err_buf, err_cap, "Malformed AES-256 R=5 /Encrypt entries.");
+            return false;
+        }
+        if (!pv_r5_authenticate(U->v.s.data, O->v.s.data, UE->v.s.data, OE->v.s.data,
+                                pw, dc.file_key, &role)) {
+            set_err(err_buf, err_cap, "Incorrect password.");
+            return false;
+        }
+        dc.file_key_len = 32;
+        dc.is_aes = true;
+    } else if (V >= 1 && V <= 4 && R >= 2 && R <= 4) {
+        if (!U || U->type != OBJ_STRING || !O || O->type != OBJ_STRING) {
+            set_err(err_buf, err_cap, "Malformed legacy /Encrypt entries.");
+            return false;
+        }
+        const uint8_t *id0 = NULL;
+        size_t id0_len = 0;
+        pdf_obj *id_arr = doc_resolve(d, dict_get(d->trailer, "ID"), 0);
+        if (id_arr && id_arr->type == OBJ_ARRAY && id_arr->v.arr.len > 0 &&
+            id_arr->v.arr.items[0]->type == OBJ_STRING) {
+            id0 = id_arr->v.arr.items[0]->v.s.data;
+            id0_len = id_arr->v.arr.items[0]->v.s.len;
+        }
+        int key_bytes = (int)(L / 8);
+        if (key_bytes < 5 || key_bytes > 16) key_bytes = (R == 2 ? 5 : 16);
+        if (!pv_legacy_authenticate((int)R, key_bytes, enc_meta, (int32_t)P,
+                                    id0, id0_len, O->v.s.data, O->v.s.len,
+                                    U->v.s.data, U->v.s.len, pw, dc.file_key, &role)) {
+            set_err(err_buf, err_cap, "Incorrect password.");
+            return false;
+        }
+        dc.file_key_len = (size_t)key_bytes;
+        dc.is_aes = (V == 4 && cfm && strcmp(cfm, "AESV2") == 0);
+    } else {
+        snprintf(err_buf, err_cap, "Unsupported PDF encryption handler (V=%d, R=%d).", (int)V, (int)R);
+        return false;
+    }
+
+    dc.active = true;
+    d->dec = dc;
+
+    /* Clear cached objects (except /Encrypt itself) so subsequent reads decrypt cleanly */
+    for (size_t i = 0; i < d->xref_cap; i++) {
+        if ((int)i != enc_num) d->cache[i] = NULL;
+    }
+    for (size_t i = 0; i < d->stms_len; i++) free(d->stms[i].items);
+    d->stms_len = 0;
+
+    if (out_role) *out_role = role;
+    return true;
+}
+
+/* ============================================================
+   Permissions Formatting
+   ============================================================ */
+int32_t pv_compute_permissions_int(pv_permissions p) {
+    uint32_t bits = 0xfffff0c0u;
+    if (p.allow_print_high) bits |= (1u << 2) | (1u << 11);
+    else if (p.allow_print_low) bits |= (1u << 2);
+    if (p.allow_modify) bits |= (1u << 3);
+    if (p.allow_copy) bits |= (1u << 4);
+    if (p.allow_annotate) bits |= (1u << 5);
+    if (p.allow_forms) bits |= (1u << 8);
+    if (p.allow_access) bits |= (1u << 9);
+    if (p.allow_assemble) bits |= (1u << 10);
+    return (int32_t)bits;
+}
+
+void pv_format_permissions(int32_t p, char *out, size_t cap) {
+    uint32_t u = (uint32_t)p;
+    out[0] = '\0';
+    struct { bool on; const char *name; } items[] = {
+        { (u & (1u << 2)) && (u & (1u << 11)), "Print (High-Res)" },
+        { (u & (1u << 2)) && !(u & (1u << 11)), "Print (Low-Res)" },
+        { (u & (1u << 4)) != 0, "Copy" },
+        { (u & (1u << 3)) != 0, "Modify" },
+        { (u & (1u << 5)) != 0, "Annotate" },
+        { (u & (1u << 8)) != 0, "Forms" },
+        { (u & (1u << 10)) != 0, "Assemble" },
+    };
+    for (size_t i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
+        if (!items[i].on) continue;
+        if (out[0] && strlen(out) + 2 < cap) strcat(out, ", ");
+        if (strlen(out) + strlen(items[i].name) + 1 < cap) strcat(out, items[i].name);
+    }
+    if (!out[0]) snprintf(out, cap, "Strictly Restricted (View Only)");
+}
+
+/* ============================================================
+   PDF Serialization & R=6 In-Place Object Encryption
+   ============================================================ */
+static void write_pdf_obj(bytebuf *bb, const pdf_obj *o) {
+    char tmp[64];
+    if (!o) { bb_puts(bb, "null"); return; }
+    switch (o->type) {
+        case OBJ_NULL: bb_puts(bb, "null"); break;
+        case OBJ_BOOL: bb_puts(bb, o->v.b ? "true" : "false"); break;
+        case OBJ_INT:
+            snprintf(tmp, sizeof(tmp), "%lld", (long long)o->v.i);
+            bb_puts(bb, tmp);
+            break;
+        case OBJ_REAL: bb_puts(bb, o->v.str); break;
+        case OBJ_NAME: bb_putc(bb, '/'); bb_puts(bb, o->v.str); break;
+        case OBJ_STRING:
+            if (o->v.s.is_hex) {
+                static const char HEX[] = "0123456789ABCDEF";
+                bb_putc(bb, '<');
+                for (size_t i = 0; i < o->v.s.len; i++) {
+                    bb_putc(bb, (uint8_t)HEX[o->v.s.data[i] >> 4]);
+                    bb_putc(bb, (uint8_t)HEX[o->v.s.data[i] & 0x0f]);
+                }
+                bb_putc(bb, '>');
+            } else {
+                bb_putc(bb, '(');
+                for (size_t i = 0; i < o->v.s.len; i++) {
+                    uint8_t c = o->v.s.data[i];
+                    if (c == '\\' || c == '(' || c == ')') { bb_putc(bb, '\\'); bb_putc(bb, c); }
+                    else if (c == '\n') bb_puts(bb, "\\n");
+                    else if (c == '\r') bb_puts(bb, "\\r");
+                    else bb_putc(bb, c);
+                }
+                bb_putc(bb, ')');
+            }
+            break;
+        case OBJ_ARRAY:
+            bb_putc(bb, '[');
+            for (size_t i = 0; i < o->v.arr.len; i++) {
+                if (i > 0) bb_putc(bb, ' ');
+                write_pdf_obj(bb, o->v.arr.items[i]);
+            }
+            bb_putc(bb, ']');
+            break;
+        case OBJ_DICT:
+            bb_puts(bb, "<<");
+            for (size_t i = 0; i < o->v.dict.len; i++) {
+                if (!o->v.dict.items[i].val) continue;
+                bb_puts(bb, " /");
+                bb_puts(bb, o->v.dict.items[i].key);
+                bb_putc(bb, ' ');
+                write_pdf_obj(bb, o->v.dict.items[i].val);
+            }
+            bb_puts(bb, " >>");
+            break;
+        case OBJ_REF:
+            snprintf(tmp, sizeof(tmp), "%d %d R", o->v.ref.num, o->v.ref.gen);
+            bb_puts(bb, tmp);
+            break;
+        case OBJ_STREAM:
+            write_pdf_obj(bb, o->v.stm.dict);
+            bb_puts(bb, "\nstream\n");
+            bb_append(bb, o->v.stm.data, o->v.stm.len);
+            bb_puts(bb, "\nendstream");
+            break;
+    }
+}
+
+static bool encrypt_obj_r6(pv_arena *a, pdf_obj *o, const uint8_t fek[32], int depth) {
+    if (!o || depth > 128) return true;
+    switch (o->type) {
+        case OBJ_STRING: {
+            uint8_t *ct = NULL;
+            size_t ct_len = 0;
+            if (!pv_aes_cbc_encrypt_iv_pad(fek, 32, o->v.s.data, o->v.s.len, &ct, &ct_len)) return false;
+            o->v.s.data = arena_memdup(a, ct, ct_len);
+            o->v.s.len = ct_len;
+            o->v.s.is_hex = true;
+            free(ct);
+            return o->v.s.data != NULL;
+        }
+        case OBJ_ARRAY:
+            for (size_t i = 0; i < o->v.arr.len; i++) {
+                if (!encrypt_obj_r6(a, o->v.arr.items[i], fek, depth + 1)) return false;
+            }
+            return true;
+        case OBJ_DICT:
+            for (size_t i = 0; i < o->v.dict.len; i++) {
+                if (!encrypt_obj_r6(a, o->v.dict.items[i].val, fek, depth + 1)) return false;
+            }
+            return true;
+        case OBJ_STREAM: {
+            if (!encrypt_obj_r6(a, o->v.stm.dict, fek, depth + 1)) return false;
+            uint8_t *ct = NULL;
+            size_t ct_len = 0;
+            if (!pv_aes_cbc_encrypt_iv_pad(fek, 32, o->v.stm.data, o->v.stm.len, &ct, &ct_len)) return false;
+            o->v.stm.data = arena_memdup(a, ct, ct_len);
+            o->v.stm.len = ct_len;
+            dict_set(a, o->v.stm.dict, "Length", obj_int(a, (int64_t)ct_len));
+            free(ct);
+            return o->v.stm.data != NULL;
+        }
+        default:
+            return true;
+    }
+}
+
+/* ============================================================
+   Page Tree Traversal & Page Range Parsing
+   ============================================================ */
+typedef struct {
+    int ref_num;
+    pdf_obj *dict;
+    pdf_obj *inh_mediabox;
+    pdf_obj *inh_cropbox;
+    pdf_obj *inh_resources;
+    pdf_obj *inh_rotate;
+} page_node;
+
+typedef struct {
+    page_node *items;
+    size_t len;
+    size_t cap;
+} page_list;
+
+static bool collect_pages(parsed_pdf *doc, int node_num,
+                          pdf_obj *mb, pdf_obj *cb, pdf_obj *res, pdf_obj *rot,
+                          page_list *out, uint8_t *visited, int depth) {
+    if (depth > 64 || node_num <= 0 || (size_t)node_num >= doc->xref_cap) return true;
+    if (visited[node_num]) return true;
+    visited[node_num] = 1;
+
+    pdf_obj *o = doc_get_object(doc, node_num, 0);
+    if (!o || o->type != OBJ_DICT) return true;
+
+    if (dict_get(o, "MediaBox")) mb = dict_get(o, "MediaBox");
+    if (dict_get(o, "CropBox")) cb = dict_get(o, "CropBox");
+    if (dict_get(o, "Resources")) res = dict_get(o, "Resources");
+    if (dict_get(o, "Rotate")) rot = dict_get(o, "Rotate");
+
+    const char *typ = dict_get_name(o, "Type");
+    if (typ && strcmp(typ, "Pages") == 0) {
+        pdf_obj *kids = doc_resolve(doc, dict_get(o, "Kids"), 0);
+        if (kids && kids->type == OBJ_ARRAY) {
+            for (size_t i = 0; i < kids->v.arr.len; i++) {
+                pdf_obj *k = kids->v.arr.items[i];
+                if (k && k->type == OBJ_REF) {
+                    if (!collect_pages(doc, k->v.ref.num, mb, cb, res, rot, out, visited, depth + 1))
+                        return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    if ((typ && strcmp(typ, "Page") == 0) || !dict_get(o, "Kids")) {
+        if (out->len >= out->cap) {
+            size_t ncap = out->cap ? out->cap * 2 : 16;
+            page_node *np = (page_node *)realloc(out->items, ncap * sizeof(page_node));
+            if (!np) return false;
+            out->items = np;
+            out->cap = ncap;
+        }
+        out->items[out->len++] = (page_node){ node_num, o, mb, cb, res, rot };
+    }
+    return true;
+}
+
+static bool parse_page_token_num(const char *tok, int total, int *out) {
+    while (*tok && isspace((unsigned char)*tok)) tok++;
+    if (strncmp(tok, "end", 3) == 0 || strncmp(tok, "END", 3) == 0 ||
+        (tok[0] == 'l' && (tok[1] == '\0' || isspace((unsigned char)tok[1])))) {
+        *out = total;
+        return true;
+    }
+    char *end = NULL;
+    long v = strtol(tok, &end, 10);
+    if (end == tok || v < 1 || v > total) return false;
+    *out = (int)v;
+    return true;
+}
+
+/* Parse "1-3, 5, 7-end" into 0-based page indices. Caller frees *out_idx. */
+static bool parse_page_range(const char *spec, int total, int **out_idx, size_t *out_cnt,
+                             char *err_buf, size_t err_cap) {
+    if (!spec || !spec[0]) {
+        int *arr = (int *)malloc((size_t)total * sizeof(int));
+        if (!arr) return false;
+        for (int i = 0; i < total; i++) arr[i] = i;
+        *out_idx = arr;
+        *out_cnt = (size_t)total;
+        return true;
+    }
+    while (*spec && isspace((unsigned char)*spec)) spec++;
+    if (!spec[0] || strcmp(spec, "all") == 0 || strcmp(spec, "ALL") == 0) {
+        return parse_page_range(NULL, total, out_idx, out_cnt, err_buf, err_cap);
+    }
+
+    int *arr = NULL;
+    size_t len = 0, cap = 0;
+    const char *p = spec;
+    while (*p) {
+        while (*p && (isspace((unsigned char)*p) || *p == ',')) p++;
+        if (!*p) break;
+        const char *comma = strchr(p, ',');
+        size_t tlen = comma ? (size_t)(comma - p) : strlen(p);
+        char tok[64];
+        if (tlen >= sizeof(tok)) { free(arr); set_err(err_buf, err_cap, "Invalid page range token."); return false; }
+        memcpy(tok, p, tlen);
+        tok[tlen] = '\0';
+
+        char *dash = strchr(tok, '-');
+        int s = 0, e = 0;
+        if (dash) {
+            *dash = '\0';
+            if (!parse_page_token_num(tok, total, &s) || !parse_page_token_num(dash + 1, total, &e)) {
+                free(arr);
+                snprintf(err_buf, err_cap, "Invalid page range \"%.*s\" (document has %d pages).", (int)tlen, p, total);
+                return false;
+            }
+        } else {
+            if (!parse_page_token_num(tok, total, &s)) {
+                free(arr);
+                snprintf(err_buf, err_cap, "Invalid page number \"%s\" (document has %d pages).", tok, total);
+                return false;
+            }
+            e = s;
+        }
+
+        int step = (s <= e) ? 1 : -1;
+        for (int pg = s; ; pg += step) {
+            if (len >= cap) {
+                size_t ncap = cap ? cap * 2 : 16;
+                int *na = (int *)realloc(arr, ncap * sizeof(int));
+                if (!na) { free(arr); return false; }
+                arr = na; cap = ncap;
+            }
+            arr[len++] = pg - 1;
+            if (pg == e) break;
+        }
+        p = comma ? comma + 1 : p + tlen;
+    }
+
+    if (len == 0) { free(arr); return parse_page_range(NULL, total, out_idx, out_cnt, err_buf, err_cap); }
+    *out_idx = arr;
+    *out_cnt = len;
+    return true;
+}
+
+/* ============================================================
+   Output Writer Document + SHA-256 Stream Deduplication
+   ============================================================ */
+typedef struct {
+    uint8_t hash[32];
+    int obj_id;
+} stream_dedup_entry;
+
+typedef struct {
+    pv_arena arena;
+    pdf_obj **objs; /* 1-indexed */
+    int next_id;
+    int cap;
+
+    bool enable_dedup;
+    stream_dedup_entry *dedup;
+    size_t dedup_len;
+    size_t dedup_cap;
+    int dedup_hits;
+} writer_doc;
+
+static void wdoc_init(writer_doc *w, bool dedup) {
+    memset(w, 0, sizeof(*w));
+    arena_init(&w->arena);
+    w->next_id = 1;
+    w->enable_dedup = dedup;
+}
+
+static void wdoc_free(writer_doc *w) {
+    free(w->objs);
+    free(w->dedup);
+    arena_free(&w->arena);
+}
+
+static int wdoc_alloc(writer_doc *w) {
+    int id = w->next_id++;
+    if (id >= w->cap) {
+        int ncap = w->cap ? w->cap * 2 : 256;
+        while (ncap <= id) ncap *= 2;
+        pdf_obj **no = (pdf_obj **)realloc(w->objs, (size_t)ncap * sizeof(pdf_obj *));
+        if (!no) return -1;
+        memset(no + w->cap, 0, (size_t)(ncap - w->cap) * sizeof(pdf_obj *));
+        w->objs = no;
+        w->cap = ncap;
+    }
+    return id;
+}
+
+static int wdoc_dedup_lookup(const writer_doc *w, const uint8_t hash[32]) {
+    for (size_t i = 0; i < w->dedup_len; i++) {
+        if (memcmp(w->dedup[i].hash, hash, 32) == 0) return w->dedup[i].obj_id;
+    }
+    return 0;
+}
+
+static void wdoc_dedup_insert(writer_doc *w, const uint8_t hash[32], int id) {
+    if (w->dedup_len >= w->dedup_cap) {
+        size_t ncap = w->dedup_cap ? w->dedup_cap * 2 : 64;
+        stream_dedup_entry *nd = (stream_dedup_entry *)realloc(w->dedup, ncap * sizeof(stream_dedup_entry));
+        if (!nd) return;
+        w->dedup = nd;
+        w->dedup_cap = ncap;
+    }
+    memcpy(w->dedup[w->dedup_len].hash, hash, 32);
+    w->dedup[w->dedup_len].obj_id = id;
+    w->dedup_len++;
+}
+
+static bool hash_copied_stream(const pdf_obj *stm, uint8_t out_hash[32]) {
+    bytebuf bb = {0};
+    write_pdf_obj(&bb, stm->v.stm.dict);
+    bb_putc(&bb, 0);
+    bb_append(&bb, stm->v.stm.data, stm->v.stm.len);
+    bool ok = pv_sha256(bb.data, bb.len, out_hash);
+    free(bb.data);
+    return ok;
+}
+
+static pdf_obj *wdoc_copy_from(writer_doc *w, parsed_pdf *src, const pdf_obj *o,
+                               int *ref_map, size_t ref_map_cap, int depth) {
+    if (!o || depth > 128) return obj_null(&w->arena);
+    switch (o->type) {
+        case OBJ_NULL: return obj_null(&w->arena);
+        case OBJ_BOOL: return obj_bool(&w->arena, o->v.b);
+        case OBJ_INT:  return obj_int(&w->arena, o->v.i);
+        case OBJ_REAL: return obj_real(&w->arena, o->v.str, strlen(o->v.str));
+        case OBJ_NAME: return obj_name_c(&w->arena, o->v.str);
+        case OBJ_STRING: return obj_string(&w->arena, o->v.s.data, o->v.s.len, o->v.s.is_hex);
+        case OBJ_REF: {
+            int snum = o->v.ref.num;
+            if (snum <= 0 || (size_t)snum >= ref_map_cap) return obj_null(&w->arena);
+            if (ref_map[snum] > 0) return obj_ref(&w->arena, ref_map[snum], 0);
+
+            pdf_obj *res = doc_get_object(src, snum, 0);
+            if (!res) return obj_null(&w->arena);
+            if (res->type == OBJ_DICT) {
+                const char *t = dict_get_name(res, "Type");
+                if (t && (strcmp(t, "Pages") == 0 || strcmp(t, "Catalog") == 0)) return obj_null(&w->arena);
+            }
+
+            /* Stream deduplication across combined PDFs (for streams >= 64 bytes) */
+            if (w->enable_dedup && res->type == OBJ_STREAM && res->v.stm.len >= 64) {
+                pdf_obj *copied_stm = wdoc_copy_from(w, src, res, ref_map, ref_map_cap, depth + 1);
+                if (copied_stm && copied_stm->type == OBJ_STREAM) {
+                    uint8_t h[32];
+                    if (hash_copied_stream(copied_stm, h)) {
+                        int existing = wdoc_dedup_lookup(w, h);
+                        if (existing > 0) {
+                            ref_map[snum] = existing;
+                            w->dedup_hits++;
+                            return obj_ref(&w->arena, existing, 0);
+                        }
+                        int nid = wdoc_alloc(w);
+                        if (nid < 0) return NULL;
+                        ref_map[snum] = nid;
+                        w->objs[nid] = copied_stm;
+                        wdoc_dedup_insert(w, h, nid);
+                        return obj_ref(&w->arena, nid, 0);
+                    }
+                }
+            }
+
+            int nid = wdoc_alloc(w);
+            if (nid < 0) return NULL;
+            ref_map[snum] = nid;
+            pdf_obj *copied = wdoc_copy_from(w, src, res, ref_map, ref_map_cap, depth + 1);
+            w->objs[nid] = copied;
+            return obj_ref(&w->arena, nid, 0);
+        }
+        case OBJ_ARRAY: {
+            pdf_obj *na = obj_array(&w->arena);
+            for (size_t i = 0; i < o->v.arr.len; i++) {
+                arr_push(&w->arena, na, wdoc_copy_from(w, src, o->v.arr.items[i], ref_map, ref_map_cap, depth + 1));
+            }
+            return na;
+        }
+        case OBJ_DICT: {
+            pdf_obj *nd = obj_dict(&w->arena);
+            for (size_t i = 0; i < o->v.dict.len; i++) {
+                const char *k = o->v.dict.items[i].key;
+                if (strcmp(k, "Parent") == 0 || strcmp(k, "B") == 0) continue;
+                dict_set(&w->arena, nd, k,
+                         wdoc_copy_from(w, src, o->v.dict.items[i].val, ref_map, ref_map_cap, depth + 1));
+            }
+            return nd;
+        }
+        case OBJ_STREAM: {
+            pdf_obj *nd = obj_dict(&w->arena);
+            if (o->v.stm.dict && o->v.stm.dict->type == OBJ_DICT) {
+                for (size_t i = 0; i < o->v.stm.dict->v.dict.len; i++) {
+                    const char *k = o->v.stm.dict->v.dict.items[i].key;
+                    if (strcmp(k, "Length") == 0) continue;
+                    dict_set(&w->arena, nd, k,
+                             wdoc_copy_from(w, src, o->v.stm.dict->v.dict.items[i].val, ref_map, ref_map_cap, depth + 1));
+                }
+            }
+            pdf_obj *ns = (pdf_obj *)arena_calloc(&w->arena, sizeof(pdf_obj));
+            ns->type = OBJ_STREAM;
+            ns->v.stm.dict = nd;
+            ns->v.stm.data = arena_memdup(&w->arena, o->v.stm.data, o->v.stm.len);
+            ns->v.stm.len = o->v.stm.len;
+            dict_set(&w->arena, nd, "Length", obj_int(&w->arena, (int64_t)o->v.stm.len));
+            return ns;
+        }
+    }
+    return obj_null(&w->arena);
+}
+
+static bool wdoc_serialize(writer_doc *w, const char *version, int root_id,
+                           int encrypt_id, int info_id, const uint8_t id16[16],
+                           uint8_t **out_bytes, size_t *out_len) {
+    bytebuf bb = {0};
+    char hdr[32];
+    snprintf(hdr, sizeof(hdr), "%%PDF-%s\n", version);
+    bb_puts(&bb, hdr);
+    const uint8_t bin_comment[6] = { '%', 0xe2, 0xe3, 0xcf, 0xd3, '\n' };
+    bb_append(&bb, bin_comment, sizeof(bin_comment));
+
+    int max_id = w->next_id - 1;
+    size_t *offs = (size_t *)calloc((size_t)(max_id + 1), sizeof(size_t));
+    if (!offs) { free(bb.data); return false; }
+
+    for (int id = 1; id <= max_id; id++) {
+        if (!w->objs[id]) continue;
+        offs[id] = bb.len;
+        char oh[32];
+        snprintf(oh, sizeof(oh), "%d 0 obj\n", id);
+        bb_puts(&bb, oh);
+        write_pdf_obj(&bb, w->objs[id]);
+        bb_puts(&bb, "\nendobj\n");
+    }
+
+    size_t xref_off = bb.len;
+    char xh[64];
+    snprintf(xh, sizeof(xh), "xref\n0 %d\n0000000000 65535 f \n", max_id + 1);
+    bb_puts(&bb, xh);
+    for (int id = 1; id <= max_id; id++) {
+        if (w->objs[id]) {
+            char row[32];
+            snprintf(row, sizeof(row), "%010zu 00000 n \n", offs[id]);
+            bb_puts(&bb, row);
+        } else {
+            bb_puts(&bb, "0000000000 65535 f \n");
+        }
+    }
+    free(offs);
+
+    pdf_obj *tr = obj_dict(&w->arena);
+    dict_set(&w->arena, tr, "Size", obj_int(&w->arena, max_id + 1));
+    dict_set(&w->arena, tr, "Root", obj_ref(&w->arena, root_id, 0));
+    if (encrypt_id > 0) dict_set(&w->arena, tr, "Encrypt", obj_ref(&w->arena, encrypt_id, 0));
+    if (info_id > 0) dict_set(&w->arena, tr, "Info", obj_ref(&w->arena, info_id, 0));
+    if (id16) {
+        pdf_obj *id_arr = obj_array(&w->arena);
+        arr_push(&w->arena, id_arr, obj_string(&w->arena, id16, 16, true));
+        arr_push(&w->arena, id_arr, obj_string(&w->arena, id16, 16, true));
+        dict_set(&w->arena, tr, "ID", id_arr);
+    }
+
+    bb_puts(&bb, "trailer\n");
+    write_pdf_obj(&bb, tr);
+    char tail[64];
+    snprintf(tail, sizeof(tail), "\nstartxref\n%zu\n%%%%EOF\n", xref_off);
+    bb_puts(&bb, tail);
+
+    *out_bytes = bb.data;
+    *out_len = bb.len;
+    return true;
+}
+
+/* ============================================================
+   Public API: Combine + Page Ranges + Bookmarks + Dedup + R=6 Encrypt
+   ============================================================ */
+typedef struct {
+    char title[160];
+    int first_page_id;
+} bookmark_spec;
+
+bool pv_combine_and_encrypt(const pv_pdf_input *inputs, size_t count,
+                            const pv_protect_opts *opts,
+                            pv_combine_result *out,
+                            char *err_buf, size_t err_cap) {
+    memset(out, 0, sizeof(*out));
+    if (!inputs || count == 0) { set_err(err_buf, err_cap, "At least one PDF file is required."); return false; }
+
+    bool has_pw = (opts && opts->user_password && opts->user_password[0] != '\0');
+    if (!has_pw && (!opts || !opts->allow_unencrypted)) {
+        set_err(err_buf, err_cap, "An Open Password is required.");
+        return false;
+    }
+
+    writer_doc wdoc;
+    wdoc_init(&wdoc, opts ? opts->deduplicate_streams : true);
+
+    int catalog_id = wdoc_alloc(&wdoc);
+    int pages_root_id = wdoc_alloc(&wdoc);
+    pdf_obj *kids = obj_array(&wdoc.arena);
+
+    bookmark_spec *bms = (bookmark_spec *)calloc(count, sizeof(bookmark_spec));
+    size_t bm_count = 0;
+
+    for (size_t idx = 0; idx < count; idx++) {
+        const pv_pdf_input *in = &inputs[idx];
+        char label[160];
+        snprintf(label, sizeof(label), "%s", (in->name && in->name[0]) ? in->name : "PDF");
+
+        parsed_pdf doc;
+        char local_err[256] = {0};
+        if (!parse_pdf_doc(in->data, in->len, &doc, local_err, sizeof(local_err))) {
+            snprintf(err_buf, err_cap, "Failed to read \"%s\": %s", label, local_err);
+            free(bms); wdoc_free(&wdoc);
+            return false;
+        }
+
+        if (dict_get(doc.trailer, "Encrypt")) {
+            if (!in->password || !in->password[0]) {
+                snprintf(err_buf, err_cap, "\"%s\" is password-protected. Provide its unlock password.", label);
+                parsed_pdf_free(&doc); free(bms); wdoc_free(&wdoc);
+                return false;
+            }
+            if (!setup_doc_decryption(&doc, in->password, NULL, local_err, sizeof(local_err))) {
+                snprintf(err_buf, err_cap, "Failed to unlock \"%s\": %s", label, local_err);
+                parsed_pdf_free(&doc); free(bms); wdoc_free(&wdoc);
+                return false;
+            }
+        }
+
+        pdf_obj *root = doc_resolve(&doc, dict_get(doc.trailer, "Root"), 0);
+        pdf_obj *pages_ref = (root && root->type == OBJ_DICT) ? dict_get(root, "Pages") : NULL;
+        if (!pages_ref || pages_ref->type != OBJ_REF) {
+            snprintf(err_buf, err_cap, "\"%s\" has a missing or invalid /Pages tree.", label);
+            parsed_pdf_free(&doc); free(bms); wdoc_free(&wdoc);
+            return false;
+        }
+
+        page_list plist = {0};
+        uint8_t *vis = (uint8_t *)calloc(doc.xref_cap ? doc.xref_cap : 1, 1);
+        if (!vis || !collect_pages(&doc, pages_ref->v.ref.num, NULL, NULL, NULL, NULL, &plist, vis, 0) || plist.len == 0) {
+            snprintf(err_buf, err_cap, "\"%s\" contains 0 readable pages.", label);
+            free(vis); free(plist.items); parsed_pdf_free(&doc); free(bms); wdoc_free(&wdoc);
+            return false;
+        }
+        free(vis);
+
+        int *sel_idx = NULL;
+        size_t sel_cnt = 0;
+        if (!parse_page_range(in->pages, (int)plist.len, &sel_idx, &sel_cnt, local_err, sizeof(local_err))) {
+            snprintf(err_buf, err_cap, "\"%s\": %s", label, local_err);
+            free(plist.items); parsed_pdf_free(&doc); free(bms); wdoc_free(&wdoc);
+            return false;
+        }
+
+        int *ref_map = (int *)calloc(doc.xref_cap ? doc.xref_cap : 1, sizeof(int));
+        int first_copied_page_id = 0;
+
+        for (size_t si = 0; si < sel_cnt; si++) {
+            page_node *pn = &plist.items[sel_idx[si]];
+            int pid = wdoc_alloc(&wdoc);
+            if (pid < 0) { free(ref_map); free(sel_idx); free(plist.items); parsed_pdf_free(&doc); free(bms); wdoc_free(&wdoc); return false; }
+            if (first_copied_page_id == 0) first_copied_page_id = pid;
+            ref_map[pn->ref_num] = pid;
+
+            pdf_obj *pdict = obj_dict(&wdoc.arena);
+            for (size_t k = 0; k < pn->dict->v.dict.len; k++) {
+                const char *key = pn->dict->v.dict.items[k].key;
+                if (strcmp(key, "Parent") == 0 || strcmp(key, "B") == 0 || strcmp(key, "StructParents") == 0)
+                    continue;
+                pdf_obj *cv = wdoc_copy_from(&wdoc, &doc, pn->dict->v.dict.items[k].val, ref_map, doc.xref_cap, 0);
+                dict_set(&wdoc.arena, pdict, key, cv);
+            }
+            if (!dict_get(pdict, "MediaBox") && pn->inh_mediabox)
+                dict_set(&wdoc.arena, pdict, "MediaBox", wdoc_copy_from(&wdoc, &doc, pn->inh_mediabox, ref_map, doc.xref_cap, 0));
+            if (!dict_get(pdict, "CropBox") && pn->inh_cropbox)
+                dict_set(&wdoc.arena, pdict, "CropBox", wdoc_copy_from(&wdoc, &doc, pn->inh_cropbox, ref_map, doc.xref_cap, 0));
+            if (!dict_get(pdict, "Resources") && pn->inh_resources)
+                dict_set(&wdoc.arena, pdict, "Resources", wdoc_copy_from(&wdoc, &doc, pn->inh_resources, ref_map, doc.xref_cap, 0));
+            if (!dict_get(pdict, "Rotate") && pn->inh_rotate)
+                dict_set(&wdoc.arena, pdict, "Rotate", wdoc_copy_from(&wdoc, &doc, pn->inh_rotate, ref_map, doc.xref_cap, 0));
+
+            dict_set(&wdoc.arena, pdict, "Type", obj_name_c(&wdoc.arena, "Page"));
+            dict_set(&wdoc.arena, pdict, "Parent", obj_ref(&wdoc.arena, pages_root_id, 0));
+            wdoc.objs[pid] = pdict;
+            arr_push(&wdoc.arena, kids, obj_ref(&wdoc.arena, pid, 0));
+        }
+
+        if (bms && first_copied_page_id > 0) {
+            /* Strip trailing .pdf from bookmark title */
+            snprintf(bms[bm_count].title, sizeof(bms[bm_count].title), "%s", label);
+            size_t tl = strlen(bms[bm_count].title);
+            if (tl > 4 && (strcmp(bms[bm_count].title + tl - 4, ".pdf") == 0 ||
+                           strcmp(bms[bm_count].title + tl - 4, ".PDF") == 0)) {
+                bms[bm_count].title[tl - 4] = '\0';
+            }
+            bms[bm_count].first_page_id = first_copied_page_id;
+            bm_count++;
+        }
+
+        free(ref_map);
+        free(sel_idx);
+        free(plist.items);
+        parsed_pdf_free(&doc);
+    }
+
+    pdf_obj *pages_dict = obj_dict(&wdoc.arena);
+    dict_set(&wdoc.arena, pages_dict, "Type", obj_name_c(&wdoc.arena, "Pages"));
+    dict_set(&wdoc.arena, pages_dict, "Kids", kids);
+    dict_set(&wdoc.arena, pages_dict, "Count", obj_int(&wdoc.arena, (int64_t)kids->v.arr.len));
+    wdoc.objs[pages_root_id] = pages_dict;
+
+    pdf_obj *cat_dict = obj_dict(&wdoc.arena);
+    dict_set(&wdoc.arena, cat_dict, "Type", obj_name_c(&wdoc.arena, "Catalog"));
+    dict_set(&wdoc.arena, cat_dict, "Pages", obj_ref(&wdoc.arena, pages_root_id, 0));
+
+    /* Auto-generate clickable PDF Bookmarks (/Outlines) when combining 2+ files */
+    if (opts && opts->add_bookmarks && bm_count >= 2) {
+        int outlines_id = wdoc_alloc(&wdoc);
+        int *item_ids = (int *)malloc(bm_count * sizeof(int));
+        if (item_ids) {
+            for (size_t i = 0; i < bm_count; i++) item_ids[i] = wdoc_alloc(&wdoc);
+            for (size_t i = 0; i < bm_count; i++) {
+                pdf_obj *item = obj_dict(&wdoc.arena);
+                dict_set(&wdoc.arena, item, "Title",
+                         obj_string(&wdoc.arena, (const uint8_t *)bms[i].title, strlen(bms[i].title), false));
+                dict_set(&wdoc.arena, item, "Parent", obj_ref(&wdoc.arena, outlines_id, 0));
+                if (i > 0) dict_set(&wdoc.arena, item, "Prev", obj_ref(&wdoc.arena, item_ids[i - 1], 0));
+                if (i + 1 < bm_count) dict_set(&wdoc.arena, item, "Next", obj_ref(&wdoc.arena, item_ids[i + 1], 0));
+                pdf_obj *dest = obj_array(&wdoc.arena);
+                arr_push(&wdoc.arena, dest, obj_ref(&wdoc.arena, bms[i].first_page_id, 0));
+                arr_push(&wdoc.arena, dest, obj_name_c(&wdoc.arena, "Fit"));
+                dict_set(&wdoc.arena, item, "Dest", dest);
+                wdoc.objs[item_ids[i]] = item;
+            }
+            pdf_obj *outlines = obj_dict(&wdoc.arena);
+            dict_set(&wdoc.arena, outlines, "Type", obj_name_c(&wdoc.arena, "Outlines"));
+            dict_set(&wdoc.arena, outlines, "First", obj_ref(&wdoc.arena, item_ids[0], 0));
+            dict_set(&wdoc.arena, outlines, "Last", obj_ref(&wdoc.arena, item_ids[bm_count - 1], 0));
+            dict_set(&wdoc.arena, outlines, "Count", obj_int(&wdoc.arena, (int64_t)bm_count));
+            wdoc.objs[outlines_id] = outlines;
+            dict_set(&wdoc.arena, cat_dict, "Outlines", obj_ref(&wdoc.arena, outlines_id, 0));
+            dict_set(&wdoc.arena, cat_dict, "PageMode", obj_name_c(&wdoc.arena, "UseOutlines"));
+            free(item_ids);
+        }
+    }
+    free(bms);
+    wdoc.objs[catalog_id] = cat_dict;
+
+    int info_id = 0;
+    if (!opts || !opts->strip_metadata) {
+        info_id = wdoc_alloc(&wdoc);
+        pdf_obj *info = obj_dict(&wdoc.arena);
+        const char *prod = "PDFVault Portable (AES-256 R=6)";
+        dict_set(&wdoc.arena, info, "Producer", obj_string(&wdoc.arena, (const uint8_t *)prod, strlen(prod), false));
+        wdoc.objs[info_id] = info;
+    }
+
+    uint8_t file_id[16];
+    pv_random_bytes(file_id, 16);
+
+    int encrypt_id = 0;
+    const char *out_ver = "1.7";
+
+    if (has_pw) {
+        int32_t p_int = pv_compute_permissions_int(opts->perms);
+        pv_r6_params r6;
+        if (!pv_r6_generate_params(opts->user_password, opts->owner_password, p_int, true, &r6)) {
+            set_err(err_buf, err_cap, "AES-256 R=6 key generation failed.");
+            wdoc_free(&wdoc);
+            return false;
+        }
+
+        /* Encrypt every indirect object BEFORE adding /Encrypt dictionary */
+        for (int id = 1; id < wdoc.next_id; id++) {
+            if (wdoc.objs[id] && !encrypt_obj_r6(&wdoc.arena, wdoc.objs[id], r6.fek, 0)) {
+                pv_secure_zero(&r6, sizeof(r6));
+                set_err(err_buf, err_cap, "Failed to encrypt PDF object.");
+                wdoc_free(&wdoc);
+                return false;
+            }
+        }
+
+        pdf_obj *stdcf = obj_dict(&wdoc.arena);
+        dict_set(&wdoc.arena, stdcf, "AuthEvent", obj_name_c(&wdoc.arena, "DocOpen"));
+        dict_set(&wdoc.arena, stdcf, "CFM", obj_name_c(&wdoc.arena, "AESV3"));
+        dict_set(&wdoc.arena, stdcf, "Length", obj_int(&wdoc.arena, 32));
+
+        pdf_obj *cf = obj_dict(&wdoc.arena);
+        dict_set(&wdoc.arena, cf, "StdCF", stdcf);
+
+        pdf_obj *ed = obj_dict(&wdoc.arena);
+        dict_set(&wdoc.arena, ed, "Filter", obj_name_c(&wdoc.arena, "Standard"));
+        dict_set(&wdoc.arena, ed, "V", obj_int(&wdoc.arena, 5));
+        dict_set(&wdoc.arena, ed, "R", obj_int(&wdoc.arena, 6));
+        dict_set(&wdoc.arena, ed, "Length", obj_int(&wdoc.arena, 256));
+        dict_set(&wdoc.arena, ed, "CF", cf);
+        dict_set(&wdoc.arena, ed, "StmF", obj_name_c(&wdoc.arena, "StdCF"));
+        dict_set(&wdoc.arena, ed, "StrF", obj_name_c(&wdoc.arena, "StdCF"));
+        dict_set(&wdoc.arena, ed, "EncryptMetadata", obj_bool(&wdoc.arena, true));
+        dict_set(&wdoc.arena, ed, "P", obj_int(&wdoc.arena, p_int));
+        dict_set(&wdoc.arena, ed, "U", obj_string(&wdoc.arena, r6.U, 48, true));
+        dict_set(&wdoc.arena, ed, "O", obj_string(&wdoc.arena, r6.O, 48, true));
+        dict_set(&wdoc.arena, ed, "UE", obj_string(&wdoc.arena, r6.UE, 32, true));
+        dict_set(&wdoc.arena, ed, "OE", obj_string(&wdoc.arena, r6.OE, 32, true));
+        dict_set(&wdoc.arena, ed, "Perms", obj_string(&wdoc.arena, r6.Perms, 16, true));
+
+        pv_secure_zero(&r6, sizeof(r6));
+        encrypt_id = wdoc_alloc(&wdoc);
+        wdoc.objs[encrypt_id] = ed;
+        out_ver = "2.0";
+    }
+
+    uint8_t *out_bytes = NULL;
+    size_t out_len = 0;
+    bool ok = wdoc_serialize(&wdoc, out_ver, catalog_id, encrypt_id, info_id, file_id, &out_bytes, &out_len);
+    out->bytes = out_bytes;
+    out->len = out_len;
+    out->total_pages = (int)kids->v.arr.len;
+    out->deduped_streams = wdoc.dedup_hits;
+    out->encrypted = has_pw;
+    wdoc_free(&wdoc);
+    if (!ok) set_err(err_buf, err_cap, "Failed to serialize output PDF.");
+    return ok;
+}
+
+/* ============================================================
+   Public API: Universal Decryptor (RC4-40/128, AES-128, R=5, R=6 + /ObjStm)
+   ============================================================ */
+bool pv_decrypt_pdf(const uint8_t *data, size_t len, const char *password,
+                    uint8_t **out_bytes, size_t *out_len,
+                    const char **out_role,
+                    char *err_buf, size_t err_cap) {
+    parsed_pdf doc;
+    if (!parse_pdf_doc(data, len, &doc, err_buf, err_cap)) return false;
+
+    if (!dict_get(doc.trailer, "Encrypt")) {
+        uint8_t *cp = (uint8_t *)malloc(len ? len : 1);
+        if (!cp) { parsed_pdf_free(&doc); return false; }
+        memcpy(cp, data, len);
+        *out_bytes = cp;
+        *out_len = len;
+        if (out_role) *out_role = "none";
+        parsed_pdf_free(&doc);
+        return true;
+    }
+
+    const char *role = NULL;
+    if (!setup_doc_decryption(&doc, password, &role, err_buf, err_cap)) {
+        parsed_pdf_free(&doc);
+        return false;
+    }
+
+    writer_doc wdoc;
+    wdoc_init(&wdoc, false);
+    wdoc.next_id = (int)doc.xref_cap;
+    wdoc.objs = (pdf_obj **)calloc(doc.xref_cap ? doc.xref_cap : 1, sizeof(pdf_obj *));
+    wdoc.cap = (int)doc.xref_cap;
+
+    int enc_num = doc.dec.encrypt_obj_num;
+    for (size_t num = 1; num < doc.xref_cap; num++) {
+        if (!doc.xref_present[num] || doc.xref[num].typ == 0 || (int)num == enc_num) continue;
+        pdf_obj *o = doc_get_object(&doc, (int)num, 0);
+        if (!o) continue;
+        if (o->type == OBJ_STREAM) {
+            const char *t = dict_get_name(o->v.stm.dict, "Type");
+            if (t && (strcmp(t, "XRef") == 0 || strcmp(t, "ObjStm") == 0)) continue;
+        }
+        /* Reference objects directly (both doc & wdoc alive during serialize) */
+        wdoc.objs[num] = o;
+    }
+
+    pdf_obj *root_ref = dict_get(doc.trailer, "Root");
+    pdf_obj *info_ref = dict_get(doc.trailer, "Info");
+    int root_id = (root_ref && root_ref->type == OBJ_REF) ? root_ref->v.ref.num : 0;
+    int info_id = (info_ref && info_ref->type == OBJ_REF) ? info_ref->v.ref.num : 0;
+
+    bool ok = wdoc_serialize(&wdoc, "1.7", root_id, 0, info_id, NULL, out_bytes, out_len);
+    if (ok && out_role) *out_role = role;
+    wdoc_free(&wdoc);
+    parsed_pdf_free(&doc);
+    if (!ok) set_err(err_buf, err_cap, "Failed to serialize decrypted PDF.");
+    return ok;
+}
+
+/* ============================================================
+   Public API: Inspect PDF Security & Page Count
+   ============================================================ */
+bool pv_inspect_pdf(const uint8_t *data, size_t len, const char *test_password,
+                    pv_inspect_report *out, char *err_buf, size_t err_cap) {
+    memset(out, 0, sizeof(*out));
+    out->page_count = -1;
+
+    parsed_pdf doc;
+    if (!parse_pdf_doc(data, len, &doc, err_buf, err_cap)) return false;
+    snprintf(out->pdf_version, sizeof(out->pdf_version), "%s", doc.version);
+
+    pdf_obj *enc_ref = dict_get(doc.trailer, "Encrypt");
+    if (!enc_ref) {
+        out->encrypted = false;
+        strcpy(out->algorithm, "None (Unencrypted)");
+        strcpy(out->rating, "UNENCRYPTED");
+
+        pdf_obj *root = doc_resolve(&doc, dict_get(doc.trailer, "Root"), 0);
+        pdf_obj *pref = (root && root->type == OBJ_DICT) ? dict_get(root, "Pages") : NULL;
+        if (pref && pref->type == OBJ_REF) {
+            page_list pl = {0};
+            uint8_t *vis = (uint8_t *)calloc(doc.xref_cap ? doc.xref_cap : 1, 1);
+            if (vis && collect_pages(&doc, pref->v.ref.num, NULL, NULL, NULL, NULL, &pl, vis, 0)) {
+                out->page_count = (int)pl.len;
+            }
+            free(vis);
+            free(pl.items);
+        }
+        parsed_pdf_free(&doc);
+        return true;
+    }
+
+    pdf_obj *enc = doc_resolve(&doc, enc_ref, 0);
+    if (!enc || enc->type != OBJ_DICT) {
+        set_err(err_buf, err_cap, "Malformed /Encrypt dictionary.");
+        parsed_pdf_free(&doc);
+        return false;
+    }
+
+    out->encrypted = true;
+    int64_t V = 0, R = 0, P = 0, L = 0;
+    dict_get_int(enc, "V", &V);
+    dict_get_int(enc, "R", &R);
+    dict_get_int(enc, "P", &P);
+    dict_get_int(enc, "Length", &L);
+    if (L == 0) L = (V == 1) ? 40 : (V == 5 ? 256 : 128);
+
+    out->V = (int)V;
+    out->R = (int)R;
+    out->key_bits = (int)L;
+    out->encrypt_metadata = true;
+    pdf_obj *em = dict_get(enc, "EncryptMetadata");
+    if (em && em->type == OBJ_BOOL) out->encrypt_metadata = em->v.b;
+    pv_format_permissions((int32_t)P, out->permissions, sizeof(out->permissions));
+
+    pdf_obj *cf = doc_resolve(&doc, dict_get(enc, "CF"), 0);
+    if (cf && cf->type == OBJ_DICT) {
+        pdf_obj *std = doc_resolve(&doc, dict_get(cf, "StdCF"), 0);
+        const char *cfm = (std && std->type == OBJ_DICT) ? dict_get_name(std, "CFM") : NULL;
+        if (cfm) snprintf(out->cfm, sizeof(out->cfm), "%s", cfm);
+    }
+
+    if (V == 5 && R == 6) {
+        strcpy(out->algorithm, "AES-256 (PDF 2.0 / V=5, R=6, AESV3, Algorithm 2.B)");
+        strcpy(out->rating, "MAXIMUM");
+    } else if (V == 5 && R == 5) {
+        strcpy(out->algorithm, "AES-256 Legacy (V=5, R=5 - Weak 1-round SHA-256 KDF)");
+        strcpy(out->rating, "OUTDATED");
+    } else if (V == 4 && R == 4) {
+        if (strcmp(out->cfm, "AESV2") == 0) {
+            strcpy(out->algorithm, "AES-128 (V=4, R=4, AESV2)");
+            strcpy(out->rating, "MODERATE");
+        } else {
+            strcpy(out->algorithm, "RC4-128 (V=4, R=4, V2)");
+            strcpy(out->rating, "WEAK");
+        }
+    } else if (V == 2 || R == 3) {
+        snprintf(out->algorithm, sizeof(out->algorithm), "RC4-%d (V=%d, R=%d)", out->key_bits, out->V, out->R);
+        strcpy(out->rating, "WEAK");
+    } else {
+        snprintf(out->algorithm, sizeof(out->algorithm), "RC4-40 / Legacy (V=%d, R=%d)", out->V, out->R);
+        strcpy(out->rating, "BROKEN");
+    }
+
+    if (test_password && test_password[0]) {
+        const char *role = NULL;
+        char dummy[64];
+        if (setup_doc_decryption(&doc, test_password, &role, dummy, sizeof(dummy))) {
+            snprintf(out->password_status, sizeof(out->password_status), "VALID (%s password)", role);
+            pdf_obj *root = doc_resolve(&doc, dict_get(doc.trailer, "Root"), 0);
+            pdf_obj *pref = (root && root->type == OBJ_DICT) ? dict_get(root, "Pages") : NULL;
+            if (pref && pref->type == OBJ_REF) {
+                page_list pl = {0};
+                uint8_t *vis = (uint8_t *)calloc(doc.xref_cap ? doc.xref_cap : 1, 1);
+                if (vis && collect_pages(&doc, pref->v.ref.num, NULL, NULL, NULL, NULL, &pl, vis, 0)) {
+                    out->page_count = (int)pl.len;
+                }
+                free(vis);
+                free(pl.items);
+            }
+        } else {
+            strcpy(out->password_status, "INCORRECT PASSWORD");
+        }
+    }
+
+    parsed_pdf_free(&doc);
+    return true;
+}
+
+/* ============================================================
+   Atomic File Write (Temp + Rename)
+   ============================================================ */
+#ifndef __wasm__
+bool pv_write_file_atomic_utf8(const char *path, const uint8_t *data, size_t len,
+                               char *err_buf, size_t err_cap) {
+    size_t plen = strlen(path);
+    char *tmp = (char *)malloc(plen + 24);
+    if (!tmp) return false;
+    snprintf(tmp, plen + 24, "%s.pdfvault.tmp", path);
+
+    FILE *f = fopen(tmp, "wb");
+    if (!f) {
+        set_err(err_buf, err_cap, "Cannot create temporary output file.");
+        free(tmp);
+        return false;
+    }
+    bool ok = (len == 0 || fwrite(data, 1, len, f) == len) && fflush(f) == 0;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) {
+        remove(tmp);
+        set_err(err_buf, err_cap, "Failed writing output PDF data.");
+        free(tmp);
+        return false;
+    }
+#ifdef _WIN32
+    remove(path);
+    if (rename(tmp, path) != 0) {
+        remove(tmp);
+        set_err(err_buf, err_cap, "Failed to replace output file.");
+        free(tmp);
+        return false;
+    }
+#else
+    if (rename(tmp, path) != 0) {
+        unlink(tmp);
+        set_err(err_buf, err_cap, "Failed to atomically rename output file.");
+        free(tmp);
+        return false;
+    }
+#endif
+    free(tmp);
+    return true;
+}
+#endif
+
+#ifdef _WIN32
+bool pv_write_file_atomic_w(const wchar_t *path, const uint8_t *data, size_t len,
+                            char *err_buf, size_t err_cap) {
+    size_t plen = wcslen(path);
+    wchar_t *tmp = (wchar_t *)malloc((plen + 24) * sizeof(wchar_t));
+    if (!tmp) return false;
+    swprintf(tmp, plen + 24, L"%ls.pdfvault.tmp", path);
+
+    HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        set_err(err_buf, err_cap, "Cannot create output file (check folder permissions).");
+        free(tmp);
+        return false;
+    }
+    size_t written_total = 0;
+    bool ok = true;
+    while (written_total < len) {
+        DWORD chunk = (len - written_total) > (1u << 24) ? (1u << 24) : (DWORD)(len - written_total);
+        DWORD wr = 0;
+        if (!WriteFile(h, data + written_total, chunk, &wr, NULL) || wr != chunk) {
+            ok = false;
+            break;
+        }
+        written_total += wr;
+    }
+    if (ok) FlushFileBuffers(h);
+    CloseHandle(h);
+
+    if (!ok) {
+        DeleteFileW(tmp);
+        set_err(err_buf, err_cap, "Failed while writing output PDF.");
+        free(tmp);
+        return false;
+    }
+    if (!MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp);
+        set_err(err_buf, err_cap, "Failed to finalize output PDF (is it open in another PDF viewer?).");
+        free(tmp);
+        return false;
+    }
+    free(tmp);
+    return true;
+}
+#endif

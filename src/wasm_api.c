@@ -1,0 +1,482 @@
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "crypto.h"
+#include "password.h"
+#include "pdfcore.h"
+#include "vault.h"
+
+#ifdef __wasm__
+#define PV_EXPORT(name) __attribute__((export_name(name)))
+#else
+#define PV_EXPORT(name)
+#endif
+
+static char g_err[512];
+static char g_json[8192];
+static uint8_t *g_out_buf = NULL;
+static size_t g_out_len = 0;
+
+typedef struct {
+    uint8_t *data;
+    size_t len;
+    char *name;
+    char *pages;
+    char *password;
+} wasm_input_item;
+
+static wasm_input_item *g_inputs = NULL;
+static size_t g_input_count = 0;
+static size_t g_input_cap = 0;
+
+static void set_wasm_err(const char *msg) {
+    snprintf(g_err, sizeof(g_err), "%s", msg ? msg : "Unknown error");
+}
+
+static char *dup_str_safe(const char *s) {
+    if (!s) return NULL;
+    size_t n = strlen(s);
+    char *p = (char *)malloc(n + 1);
+    if (!p) return NULL;
+    memcpy(p, s, n + 1);
+    return p;
+}
+
+/* Safe append helpers for building JSON without truncation UB */
+typedef struct {
+    char *buf;
+    size_t cap;
+    size_t pos;
+} jbuf;
+
+static void jb_init(jbuf *j, char *buf, size_t cap) {
+    j->buf = buf;
+    j->cap = cap;
+    j->pos = 0;
+    if (cap > 0) buf[0] = '\0';
+}
+
+static void jb_raw(jbuf *j, const char *s) {
+    if (!s) return;
+    while (*s && j->pos + 1 < j->cap) j->buf[j->pos++] = *s++;
+    if (j->cap > 0) j->buf[j->pos] = '\0';
+}
+
+static void jb_str(jbuf *j, const char *s) {
+    jb_raw(j, "\"");
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+            char tmp[8];
+            if (*p == '"') jb_raw(j, "\\\"");
+            else if (*p == '\\') jb_raw(j, "\\\\");
+            else if (*p == '\n') jb_raw(j, "\\n");
+            else if (*p == '\r') jb_raw(j, "\\r");
+            else if (*p == '\t') jb_raw(j, "\\t");
+            else if (*p < 0x20) {
+                snprintf(tmp, sizeof(tmp), "\\u%04x", (unsigned)*p);
+                jb_raw(j, tmp);
+            } else {
+                if (j->pos + 1 < j->cap) {
+                    j->buf[j->pos++] = (char)*p;
+                    j->buf[j->pos] = '\0';
+                }
+            }
+        }
+    }
+    jb_raw(j, "\"");
+}
+
+static void jb_int(jbuf *j, long long v) {
+    char tmp[32];
+    snprintf(tmp, sizeof(tmp), "%lld", v);
+    jb_raw(j, tmp);
+}
+
+static void jb_bool(jbuf *j, bool v) {
+    jb_raw(j, v ? "true" : "false");
+}
+
+PV_EXPORT("pv_alloc")
+void *pv_wasm_alloc(size_t n) {
+    return malloc(n ? n : 1);
+}
+
+PV_EXPORT("pv_free")
+void pv_wasm_free(void *p) {
+    free(p);
+}
+
+PV_EXPORT("pv_secure_free")
+void pv_wasm_secure_free(void *p, size_t n) {
+    if (p) {
+        if (n > 0) pv_secure_zero(p, n);
+        free(p);
+    }
+}
+
+PV_EXPORT("pv_last_error")
+const char *pv_wasm_last_error(void) {
+    return g_err;
+}
+
+PV_EXPORT("pv_json_ptr")
+const char *pv_wasm_json_ptr(void) {
+    return g_json;
+}
+
+PV_EXPORT("pv_out_ptr")
+uint8_t *pv_wasm_out_ptr(void) {
+    return g_out_buf;
+}
+
+PV_EXPORT("pv_out_len")
+size_t pv_wasm_out_len(void) {
+    return g_out_len;
+}
+
+PV_EXPORT("pv_out_clear")
+void pv_wasm_out_clear(void) {
+    if (g_out_buf) {
+        if (g_out_len > 0) pv_secure_zero(g_out_buf, g_out_len);
+        free(g_out_buf);
+        g_out_buf = NULL;
+        g_out_len = 0;
+    }
+}
+
+PV_EXPORT("pv_presets_json")
+int pv_wasm_presets_json(void) {
+    jbuf j;
+    jb_init(&j, g_json, sizeof(g_json));
+    jb_raw(&j, "[");
+    for (int i = 0; i < (int)PV_PW_PRESET_COUNT; i++) {
+        if (i > 0) jb_raw(&j, ",");
+        jb_raw(&j, "{\"id\":");
+        jb_int(&j, i);
+        jb_raw(&j, ",\"cli\":");
+        jb_str(&j, pv_preset_cli_name((pv_pw_preset)i));
+        jb_raw(&j, ",\"label\":");
+        jb_str(&j, pv_preset_label((pv_pw_preset)i));
+        jb_raw(&j, "}");
+    }
+    jb_raw(&j, "]");
+    return 1;
+}
+
+PV_EXPORT("pv_generate_preset")
+int pv_wasm_generate_preset(int preset, char *out, size_t cap) {
+    g_err[0] = '\0';
+    if (!out || cap < 2) {
+        set_wasm_err("Output buffer too small.");
+        return -1;
+    }
+    if (preset < 0 || preset >= (int)PV_PW_PRESET_COUNT) preset = (int)PV_PW_PQ42;
+    if (!pv_generate_preset((pv_pw_preset)preset, out, cap)) {
+        set_wasm_err("CSPRNG password generation failed.");
+        return -1;
+    }
+    return (int)strlen(out);
+}
+
+PV_EXPORT("pv_analyze_password")
+int pv_wasm_analyze_password(const char *pw) {
+    pv_pw_analysis a;
+    pv_analyze_password(pw ? pw : "", &a);
+    jbuf j;
+    jb_init(&j, g_json, sizeof(g_json));
+    jb_raw(&j, "{\"effective_bits\":"); jb_int(&j, a.effective_bits);
+    jb_raw(&j, ",\"score\":"); jb_int(&j, a.score);
+    jb_raw(&j, ",\"byte_len\":"); jb_int(&j, a.byte_len);
+    jb_raw(&j, ",\"exceeds_pdf_limit\":"); jb_bool(&j, a.exceeds_pdf_limit);
+    jb_raw(&j, ",\"label\":"); jb_str(&j, a.label);
+    jb_raw(&j, ",\"crack_time_pdf\":"); jb_str(&j, a.crack_time_pdf);
+    jb_raw(&j, ",\"crack_time_vault\":"); jb_str(&j, a.crack_time_vault);
+    jb_raw(&j, ",\"warnings\":"); jb_str(&j, a.warnings);
+    jb_raw(&j, "}");
+    return 1;
+}
+
+PV_EXPORT("pv_inspect")
+int pv_wasm_inspect(const uint8_t *data, size_t len, const char *test_pw) {
+    g_err[0] = '\0';
+    jbuf j;
+    jb_init(&j, g_json, sizeof(g_json));
+
+    if (!data || len == 0) {
+        set_wasm_err("Empty input file.");
+        return 0;
+    }
+
+    if (pv_is_vault_file(data, len)) {
+        pv_vault_report vr;
+        if (!pv_vault_inspect(data, len, test_pw, &vr, g_err, sizeof(g_err))) {
+            return 0;
+        }
+        char algo[128];
+        snprintf(algo, sizeof(algo),
+                 "PDFVault Paranoid Container (Argon2id %u MiB, %u passes + AES-256-GCM)",
+                 vr.mem_kib / 1024u, vr.t_cost);
+        jb_raw(&j, "{\"is_vault\":true");
+        jb_raw(&j, ",\"encrypted\":true");
+        jb_raw(&j, ",\"pdf_version\":\"VAULT\"");
+        jb_raw(&j, ",\"page_count\":-1");
+        jb_raw(&j, ",\"key_bits\":256");
+        jb_raw(&j, ",\"encrypt_metadata\":true");
+        jb_raw(&j, ",\"algorithm\":"); jb_str(&j, algo);
+        jb_raw(&j, ",\"rating\":\"PARANOID\"");
+        jb_raw(&j, ",\"permissions\":\"Full container authenticated (AES-256-GCM)\"");
+        jb_raw(&j, ",\"password_status\":"); jb_str(&j, vr.password_status);
+        jb_raw(&j, ",\"mem_kib\":"); jb_int(&j, (long long)vr.mem_kib);
+        jb_raw(&j, ",\"t_cost\":"); jb_int(&j, (long long)vr.t_cost);
+        jb_raw(&j, ",\"lanes\":"); jb_int(&j, (long long)vr.lanes);
+        jb_raw(&j, ",\"payload_len\":"); jb_int(&j, (long long)vr.payload_len);
+        jb_raw(&j, "}");
+        return 1;
+    }
+
+    pv_inspect_report r;
+    if (!pv_inspect_pdf(data, len, test_pw, &r, g_err, sizeof(g_err))) {
+        return 0;
+    }
+
+    jb_raw(&j, "{\"is_vault\":false");
+    jb_raw(&j, ",\"encrypted\":"); jb_bool(&j, r.encrypted);
+    jb_raw(&j, ",\"pdf_version\":"); jb_str(&j, r.pdf_version);
+    jb_raw(&j, ",\"page_count\":"); jb_int(&j, r.page_count);
+    jb_raw(&j, ",\"V\":"); jb_int(&j, r.V);
+    jb_raw(&j, ",\"R\":"); jb_int(&j, r.R);
+    jb_raw(&j, ",\"cfm\":"); jb_str(&j, r.cfm);
+    jb_raw(&j, ",\"key_bits\":"); jb_int(&j, r.key_bits);
+    jb_raw(&j, ",\"encrypt_metadata\":"); jb_bool(&j, r.encrypt_metadata);
+    jb_raw(&j, ",\"algorithm\":"); jb_str(&j, r.algorithm);
+    jb_raw(&j, ",\"rating\":"); jb_str(&j, r.rating);
+    jb_raw(&j, ",\"permissions\":"); jb_str(&j, r.permissions);
+    jb_raw(&j, ",\"password_status\":"); jb_str(&j, r.password_status);
+    jb_raw(&j, "}");
+    return 1;
+}
+
+PV_EXPORT("pv_decrypt")
+int pv_wasm_decrypt(const uint8_t *data, size_t len, const char *pw) {
+    g_err[0] = '\0';
+    pv_wasm_out_clear();
+
+    if (!data || len == 0) {
+        set_wasm_err("Empty input file.");
+        return 0;
+    }
+
+    uint8_t *plain = NULL;
+    size_t plain_len = 0;
+    const char *role = NULL;
+    bool was_vault = pv_is_vault_file(data, len);
+    bool ok = false;
+
+    if (was_vault) {
+        role = "Argon2id + AES-256-GCM";
+        ok = pv_vault_decrypt(data, len, pw ? pw : "", &plain, &plain_len, g_err, sizeof(g_err));
+    } else {
+        ok = pv_decrypt_pdf(data, len, pw ? pw : "", &plain, &plain_len, &role, g_err, sizeof(g_err));
+    }
+
+    if (!ok) {
+        if (plain) { pv_secure_zero(plain, plain_len); free(plain); }
+        return 0;
+    }
+
+    g_out_buf = plain;
+    g_out_len = plain_len;
+
+    jbuf j;
+    jb_init(&j, g_json, sizeof(g_json));
+    jb_raw(&j, "{\"was_vault\":"); jb_bool(&j, was_vault);
+    jb_raw(&j, ",\"role\":"); jb_str(&j, role ? role : "valid");
+    jb_raw(&j, ",\"out_len\":"); jb_int(&j, (long long)plain_len);
+    jb_raw(&j, "}");
+    return 1;
+}
+
+PV_EXPORT("pv_inputs_reset")
+void pv_wasm_inputs_reset(void) {
+    for (size_t i = 0; i < g_input_count; i++) {
+        if (g_inputs[i].data) {
+            pv_secure_zero(g_inputs[i].data, g_inputs[i].len);
+            free(g_inputs[i].data);
+        }
+        if (g_inputs[i].password) {
+            pv_secure_zero(g_inputs[i].password, strlen(g_inputs[i].password));
+            free(g_inputs[i].password);
+        }
+        free(g_inputs[i].name);
+        free(g_inputs[i].pages);
+    }
+    free(g_inputs);
+    g_inputs = NULL;
+    g_input_count = 0;
+    g_input_cap = 0;
+}
+
+PV_EXPORT("pv_inputs_add")
+int pv_wasm_inputs_add(const uint8_t *data, size_t len,
+                       const char *name, const char *pages, const char *unlock_pw) {
+    g_err[0] = '\0';
+    if (!data || len == 0) {
+        set_wasm_err("Cannot add empty PDF input.");
+        return 0;
+    }
+    if (g_input_count == g_input_cap) {
+        size_t ncap = g_input_cap ? g_input_cap * 2 : 8;
+        wasm_input_item *arr = (wasm_input_item *)realloc(g_inputs, ncap * sizeof(*arr));
+        if (!arr) {
+            set_wasm_err("Out of memory adding input.");
+            return 0;
+        }
+        g_inputs = arr;
+        g_input_cap = ncap;
+    }
+
+    uint8_t *copy = NULL;
+    size_t copy_len = 0;
+
+    /* If source input is a .pdfvault container, transparently unlock it with unlock_pw! */
+    if (pv_is_vault_file(data, len)) {
+        if (!unlock_pw || !unlock_pw[0]) {
+            set_wasm_err("Source .pdfvault file requires its unlock password.");
+            return 0;
+        }
+        if (!pv_vault_decrypt(data, len, unlock_pw, &copy, &copy_len, g_err, sizeof(g_err))) {
+            return 0;
+        }
+    } else {
+        copy = (uint8_t *)malloc(len);
+        if (!copy) {
+            set_wasm_err("Out of memory copying PDF bytes.");
+            return 0;
+        }
+        memcpy(copy, data, len);
+        copy_len = len;
+    }
+
+    wasm_input_item *it = &g_inputs[g_input_count++];
+    memset(it, 0, sizeof(*it));
+    it->data = copy;
+    it->len = copy_len;
+    it->name = dup_str_safe(name ? name : "document.pdf");
+    it->pages = dup_str_safe(pages ? pages : "");
+    it->password = (unlock_pw && unlock_pw[0]) ? dup_str_safe(unlock_pw) : NULL;
+    return 1;
+}
+
+/*
+ * flags bitmask:
+ *   bit 0 (1):    strip_metadata
+ *   bit 1 (2):    add_bookmarks
+ *   bit 2 (4):    deduplicate_streams
+ *   bit 3 (8):    allow_unencrypted
+ *   bit 4 (16):   vault_mode (Argon2id 64 MiB + AES-256-GCM)
+ *
+ * perms_mask bitmask:
+ *   bit 0 (1):    allow_print_high
+ *   bit 1 (2):    allow_print_low
+ *   bit 2 (4):    allow_copy
+ *   bit 3 (8):    allow_modify
+ *   bit 4 (16):   allow_annotate
+ *   bit 5 (32):   allow_forms
+ *   bit 6 (64):   allow_assemble
+ *   bit 7 (128):  allow_access
+ */
+PV_EXPORT("pv_combine_encrypt")
+int pv_wasm_combine_encrypt(const char *user_pw, const char *owner_pw,
+                            uint32_t flags, uint32_t perms_mask) {
+    g_err[0] = '\0';
+    pv_wasm_out_clear();
+
+    if (g_input_count == 0) {
+        set_wasm_err("No PDF files added.");
+        return 0;
+    }
+
+    bool vault_mode = (flags & 16u) != 0;
+    if (vault_mode && (!user_pw || !user_pw[0])) {
+        set_wasm_err("Paranoid Vault mode requires a password.");
+        return 0;
+    }
+
+    pv_pdf_input *ins = (pv_pdf_input *)calloc(g_input_count, sizeof(pv_pdf_input));
+    if (!ins) {
+        set_wasm_err("Out of memory.");
+        return 0;
+    }
+    for (size_t i = 0; i < g_input_count; i++) {
+        ins[i].data = g_inputs[i].data;
+        ins[i].len = g_inputs[i].len;
+        ins[i].name = g_inputs[i].name;
+        ins[i].pages = g_inputs[i].pages;
+        ins[i].password = g_inputs[i].password;
+    }
+
+    pv_protect_opts opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.user_password = vault_mode ? NULL : ((user_pw && user_pw[0]) ? user_pw : NULL);
+    opts.owner_password = vault_mode ? NULL : ((owner_pw && owner_pw[0]) ? owner_pw : NULL);
+    opts.strip_metadata = (flags & 1u) != 0;
+    opts.add_bookmarks = (flags & 2u) != 0;
+    opts.deduplicate_streams = (flags & 4u) != 0;
+    opts.allow_unencrypted = vault_mode ? true : ((flags & 8u) != 0);
+
+    opts.perms.allow_print_high = (perms_mask & 1u) != 0;
+    opts.perms.allow_print_low  = (perms_mask & 2u) != 0;
+    opts.perms.allow_copy       = (perms_mask & 4u) != 0;
+    opts.perms.allow_modify     = (perms_mask & 8u) != 0;
+    opts.perms.allow_annotate   = (perms_mask & 16u) != 0;
+    opts.perms.allow_forms      = (perms_mask & 32u) != 0;
+    opts.perms.allow_assemble   = (perms_mask & 64u) != 0;
+    opts.perms.allow_access     = (perms_mask & 128u) != 0;
+
+    pv_combine_result res;
+    memset(&res, 0, sizeof(res));
+    bool ok = pv_combine_and_encrypt(ins, g_input_count, &opts, &res, g_err, sizeof(g_err));
+    free(ins);
+
+    /* Immediately wipe all copied input PDFs & unlock passwords from WASM heap */
+    pv_wasm_inputs_reset();
+
+    if (!ok) {
+        if (res.bytes) { pv_secure_zero(res.bytes, res.len); free(res.bytes); }
+        return 0;
+    }
+
+    uint8_t *final_bytes = res.bytes;
+    size_t final_len = res.len;
+
+    if (vault_mode) {
+        uint8_t *vbytes = NULL;
+        size_t vlen = 0;
+        ok = pv_vault_encrypt(res.bytes, res.len, user_pw,
+                              PV_VAULT_DEFAULT_MEM_KIB, PV_VAULT_DEFAULT_T_COST,
+                              PV_VAULT_DEFAULT_LANES, &vbytes, &vlen, g_err, sizeof(g_err));
+        pv_secure_zero(res.bytes, res.len);
+        free(res.bytes);
+        if (!ok) {
+            if (vbytes) { pv_secure_zero(vbytes, vlen); free(vbytes); }
+            return 0;
+        }
+        final_bytes = vbytes;
+        final_len = vlen;
+    }
+
+    g_out_buf = final_bytes;
+    g_out_len = final_len;
+
+    jbuf j;
+    jb_init(&j, g_json, sizeof(g_json));
+    jb_raw(&j, "{\"total_pages\":"); jb_int(&j, res.total_pages);
+    jb_raw(&j, ",\"deduped_streams\":"); jb_int(&j, res.deduped_streams);
+    jb_raw(&j, ",\"encrypted\":"); jb_bool(&j, vault_mode ? true : res.encrypted);
+    jb_raw(&j, ",\"vault\":"); jb_bool(&j, vault_mode);
+    jb_raw(&j, ",\"out_len\":"); jb_int(&j, (long long)final_len);
+    jb_raw(&j, "}");
+    return 1;
+}

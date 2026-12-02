@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'none';">
+  <meta name="referrer" content="no-referrer">
+  <title>PDFVault — Local AES-256 PDF Protector &amp; Combiner</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Crect x='8' y='15' width='16' height='11' rx='2' fill='none' stroke='%23fff' stroke-width='2.4'/%3E%3Cpath d='M12 15v-3.5a4 4 0 0 1 8 0V15' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="11" width="16" height="10" rx="2"></rect>
+            <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+            <circle cx="12" cy="16" r="1.2" fill="currentColor"></circle>
+          </svg>
+        </div>
+        <div>
+          <h1>PDFVault</h1>
+          <p>PDF 2.0 AES-256 (R=6) &amp; Argon2id Vault — Local WebAssembly</p>
+        </div>
+      </div>
+      <div class="trust-pill" id="engineStatus" title="All encryption, decryption, and password generation runs strictly inside your browser's WebAssembly sandbox. Zero bytes ever leave your device.">
+        <span class="trust-dot" aria-hidden="true"></span>
+        <span id="engineStatusText">Loading WASM Engine…</span>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="PDFVault Modes">
+      <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="protect">Protect &amp; Combine</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="inspect">Inspect Security</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="decrypt">Unlock / Decrypt</button>
+    </nav>
+
+    <!-- ==================== TAB 1: PROTECT & COMBINE ==================== -->
+    <section id="tab-protect" class="tab-panel active" role="tabpanel">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">1. PDF Files</h2>
+            <div class="card-sub" id="queueSummary">Drop one or more PDFs (or .pdfvault files). Drag order = output order.</div>
+          </div>
+          <div class="toolbar">
+            <button type="button" class="btn btn-sm" id="btnAddFiles">Add Files…</button>
+            <button type="button" class="btn btn-sm btn-danger" id="btnClearFiles" disabled>Clear All</button>
+          </div>
+        </div>
+
+        <input type="file" id="fileInputProtect" accept=".pdf,.pdfvault,application/pdf" multiple class="hidden">
+        <div class="dropzone" id="dropProtect" tabindex="0" role="button" aria-label="Drop PDF or .pdfvault files here or click to browse">
+          <strong>Drop PDF or .pdfvault files here, or click to browse</strong>
+          <span>Files stay 100% in your browser memory — never uploaded anywhere</span>
+        </div>
+
+        <div class="file-list" id="fileList"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">2. Password &amp; Generator</h2>
+            <div class="card-sub">Passwords stay hidden by default and are wiped from WASM memory after saving.</div>
+          </div>
+          <button type="button" class="btn btn-sm" id="btnTogglePw" aria-pressed="false">Show Password</button>
+        </div>
+
+        <div class="pw-grid">
+          <div class="field">
+            <label for="pwInput">Password</label>
+            <input type="password" id="pwInput" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Generate or enter strong password">
+          </div>
+          <div class="field">
+            <label for="pwConfirm">Confirm Password</label>
+            <input type="password" id="pwConfirm" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Re-enter password">
+          </div>
+        </div>
+
+        <div class="gen-bar">
+          <select id="presetSelect" aria-label="Password generator style"></select>
+          <button type="button" class="btn" id="btnGenerate">Generate</button>
+          <button type="button" class="btn" id="btnCopyPw">Copy (30s)</button>
+        </div>
+
+        <div class="meter-box" id="meterBox">
+          <progress class="meter-progress" id="meterProg" max="256" value="0" aria-label="Password strength"></progress>
+          <div class="meter-row">
+            <span class="meter-label" id="meterLabel">Enter or generate a password</span>
+            <span class="mono" id="meterBits">0 bits</span>
+          </div>
+          <div class="meter-times" id="meterTimes">AI + 8× GPU estimate appears here</div>
+          <div class="meter-warn hidden" id="meterWarn"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">3. Encryption &amp; Output</h2>
+            <div class="card-sub">Standard output uses PDF 2.0 AES-256 (V=5, R=6, Algorithm 2.B) with encrypted metadata.</div>
+          </div>
+        </div>
+
+        <div class="opts-grid">
+          <label class="check">
+            <input type="checkbox" id="optStripMeta" checked>
+            <span>Strip Metadata<small>Remove author, title, producer &amp; timestamps</small></span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="optBookmarks" checked>
+            <span>Auto-Bookmarks<small>Add PDF outline entry per merged file</small></span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="optDedup" checked>
+            <span>Deduplicate Streams<small>Eliminate duplicate fonts &amp; images via SHA-256</small></span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="optAiGate" checked>
+            <span>Require AI-Proof Password<small>Block passwords under 100 bits of entropy</small></span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="optAutoClear" checked>
+            <span>Auto-Clear After Save<small>Re-mask &amp; wipe passwords from UI and WASM</small></span>
+          </label>
+        </div>
+
+        <div class="vault-box" id="vaultBox">
+          <label class="check">
+            <input type="checkbox" id="optVaultMode">
+            <span>
+              <strong>Paranoid Vault Mode (.pdfvault — Argon2id 64 MiB + AES-256-GCM)</strong>
+              <small>~50,000× slower for GPU rigs than PDF R=6 + tamper-evident authentication. Unlock in PDFVault Web or PDFVault.exe.</small>
+            </span>
+          </label>
+        </div>
+
+        <details class="advanced">
+          <summary>Advanced PDF Permissions &amp; Owner Password</summary>
+          <div class="advanced-body">
+            <div class="field">
+              <label for="ownerPwInput">Custom Owner Password (optional — leave blank for auto 256-bit random key)</label>
+              <input type="password" id="ownerPwInput" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Auto-generated CSPRNG 256-bit owner key">
+            </div>
+            <div class="opts-grid">
+              <label class="check"><input type="checkbox" id="permPrintHigh"><span>Allow High-Res Printing</span></label>
+              <label class="check"><input type="checkbox" id="permPrintLow"><span>Allow Low-Res Printing</span></label>
+              <label class="check"><input type="checkbox" id="permCopy"><span>Allow Copying Text/Images</span></label>
+              <label class="check"><input type="checkbox" id="permModify"><span>Allow Modifying Document</span></label>
+              <label class="check"><input type="checkbox" id="permAnnotate"><span>Allow Annotations &amp; Forms</span></label>
+              <label class="check"><input type="checkbox" id="permAssemble"><span>Allow Page Assembly</span></label>
+              <label class="check"><input type="checkbox" id="permAccess" checked><span>Allow Screen Readers (Accessibility)</span></label>
+            </div>
+          </div>
+        </details>
+
+        <div class="pw-grid mt-14 align-end">
+          <div class="field">
+            <label for="outputName">Output Filename</label>
+            <input type="text" id="outputName" value="combined_protected.pdf" spellcheck="false">
+          </div>
+          <div class="field">
+            <label>Output Mode</label>
+            <div class="mode-pills">
+              <label class="check"><input type="radio" name="outMode" value="combine" checked><span>Combine into 1 file</span></label>
+              <label class="check"><input type="radio" name="outMode" value="batch"><span>Batch (1 output per file)</span></label>
+            </div>
+          </div>
+        </div>
+
+        <div class="action-bar mt-14">
+          <span class="card-sub" id="actionHint">Ready — AES-256 (R=6)</span>
+          <button type="button" class="btn btn-primary" id="btnProtect" disabled>Protect &amp; Save PDF</button>
+        </div>
+
+        <div class="status-bar" id="protectStatus" role="status" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: INSPECT SECURITY ==================== -->
+    <section id="tab-inspect" class="tab-panel" role="tabpanel">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Inspect PDF or .pdfvault Security</h2>
+            <div class="card-sub">Check encryption strength (RC4 / AES-128 / AES-256 R=5 / R=6 / Argon2id Vault), permissions, and verify a password.</div>
+          </div>
+        </div>
+
+        <input type="file" id="fileInputInspect" accept=".pdf,.pdfvault,application/pdf" class="hidden">
+        <div class="dropzone" id="dropInspect" tabindex="0" role="button">
+          <strong>Drop a PDF or .pdfvault file to audit</strong>
+          <span id="inspectFileLabel">No file selected</span>
+        </div>
+
+        <div class="pw-wrap mt-12">
+          <input type="password" id="inspectPw" class="mono" autocomplete="off" spellcheck="false" placeholder="Optional password to test &amp; count pages">
+          <button type="button" class="btn" id="btnInspectRun" disabled>Inspect</button>
+        </div>
+
+        <div class="status-bar" id="inspectStatus" role="status" aria-live="polite"></div>
+        <div id="inspectReportWrap" class="hidden">
+          <dl class="report-grid" id="inspectReport"></dl>
+          <div class="toolbar mt-10">
+            <button type="button" class="btn" id="btnSendToProtect">Upgrade / Re-Encrypt in Protect Tab →</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: UNLOCK / DECRYPT ==================== -->
+    <section id="tab-decrypt" class="tab-panel" role="tabpanel">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Unlock / Decrypt PDF or .pdfvault</h2>
+            <div class="card-sub">Supports RC4-40/128, AES-128 (R=4), AES-256 (R=5 &amp; R=6 incl. /ObjStm), and Argon2id .pdfvault containers.</div>
+          </div>
+        </div>
+
+        <input type="file" id="fileInputDecrypt" accept=".pdf,.pdfvault,application/pdf" class="hidden">
+        <div class="dropzone" id="dropDecrypt" tabindex="0" role="button">
+          <strong>Drop a locked PDF or .pdfvault file here</strong>
+          <span id="decryptFileLabel">No file selected</span>
+        </div>
+
+        <div class="pw-wrap mt-12">
+          <input type="password" id="decryptPw" class="mono" autocomplete="off" spellcheck="false" placeholder="Enter unlock password">
+          <button type="button" class="btn" id="btnToggleDecPw" aria-pressed="false">Show</button>
+          <button type="button" class="btn btn-primary" id="btnDecryptRun" disabled>Unlock &amp; Save PDF</button>
+        </div>
+
+        <div class="status-bar" id="decryptStatus" role="status" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <p class="footer-note">
+      PDFVault WebAssembly — Zero server uploads, zero storage/cookies, zero external scripts. Runs identically on macOS, Windows, Linux &amp; mobile.
+    </p>
+  </div>
+
+  <script src="./engine.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

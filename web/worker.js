@@ -1,0 +1,72 @@
+/* PDFVault Background Web Worker */
+'use strict';
+
+if (typeof self.PDFVaultEngine === 'undefined' && typeof importScripts === 'function') {
+  importScripts('./engine.js');
+}
+
+let engine = null;
+
+self.onmessage = async function (ev) {
+  const msg = ev.data || {};
+  const id = msg.id;
+
+  try {
+    if (msg.cmd === 'init') {
+      let bytes = msg.wasmBytes;
+      if (!bytes) {
+        const resp = await fetch('./pdfvault.wasm', { credentials: 'omit', cache: 'no-store' });
+        if (!resp.ok) throw new Error('Failed to load pdfvault.wasm (HTTP ' + resp.status + ')');
+        bytes = await resp.arrayBuffer();
+      }
+      engine = self.PDFVaultEngine.createEngine(bytes);
+      await engine.init();
+      const presets = engine.getPresets();
+      self.postMessage({ id, ok: true, result: { presets } });
+      return;
+    }
+
+    if (!engine) throw new Error('PDFVault WASM engine not initialized.');
+
+    if (msg.cmd === 'generate') {
+      const password = engine.generatePreset(msg.presetId);
+      const analysis = engine.analyzePassword(password);
+      self.postMessage({ id, ok: true, result: { password, analysis } });
+      return;
+    }
+
+    if (msg.cmd === 'analyze') {
+      const analysis = engine.analyzePassword(msg.password || '');
+      self.postMessage({ id, ok: true, result: analysis });
+      return;
+    }
+
+    if (msg.cmd === 'inspect') {
+      const report = engine.inspect(new Uint8Array(msg.bytes), msg.testPassword || '');
+      self.postMessage({ id, ok: true, result: report });
+      return;
+    }
+
+    if (msg.cmd === 'decrypt') {
+      const res = engine.decrypt(new Uint8Array(msg.bytes), msg.password || '');
+      self.postMessage({ id, ok: true, result: { info: res.info, bytes: res.bytes.buffer } }, [res.bytes.buffer]);
+      return;
+    }
+
+    if (msg.cmd === 'combine') {
+      const inputs = (msg.inputs || []).map((it) => ({
+        bytes: new Uint8Array(it.bytes),
+        name: it.name,
+        pages: it.pages,
+        unlockPassword: it.unlockPassword
+      }));
+      const res = engine.combineAndEncrypt(inputs, msg.opts || {});
+      self.postMessage({ id, ok: true, result: { info: res.info, bytes: res.bytes.buffer } }, [res.bytes.buffer]);
+      return;
+    }
+
+    throw new Error('Unknown command: ' + msg.cmd);
+  } catch (err) {
+    self.postMessage({ id, ok: false, error: err && err.message ? err.message : String(err) });
+  }
+};

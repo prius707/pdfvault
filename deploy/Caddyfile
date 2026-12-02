@@ -1,0 +1,29 @@
+# PDFVault — Hardened Caddy config for your local domain
+# Replace "pdfvault.local" with your actual local domain (e.g. pdf.home.arpa or pdf.yourdomain.lan).
+#
+# "tls internal" gives you automatic local HTTPS (recommended so macOS Safari/Chrome
+# grant secure-context clipboard access and tamper-proof transport over Wi-Fi/LAN).
+# Run `caddy trust` once on your server (or install Caddy's local root CA on your Mac)
+# for a trusted padlock with zero certificate warnings.
+
+pdfvault.local {
+    tls internal
+
+    root * /path/to/PDFVault/web
+    encode zstd gzip
+    file_server
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none';"
+        X-Frame-Options "DENY"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+        Cross-Origin-Opener-Policy "same-origin"
+        Cross-Origin-Embedder-Policy "require-corp"
+        Cross-Origin-Resource-Policy "same-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=(), interest-cohort=()"
+        Cache-Control "no-store"
+        -Server
+    }
+}
