@@ -1274,6 +1274,8 @@ static bool setup_doc_decryption(parsed_pdf *d, const char *password,
             return false;
         }
         dc.file_key_len = (size_t)key_bytes;
+        /* Legacy decrypt only: AESV2 is AES-128, otherwise RC4. Required to open
+         * old files; the write path always uses AES-256 (R=6). */
         dc.is_aes = (V == 4 && cfm && strcmp(cfm, "AESV2") == 0);
     } else {
         snprintf(err_buf, err_cap, "Unsupported PDF encryption handler (V=%d, R=%d).", (int)V, (int)R);
@@ -2224,6 +2226,8 @@ bool pv_inspect_pdf(const uint8_t *data, size_t len, const char *test_password,
         if (cfm) snprintf(out->cfm, sizeof(out->cfm), "%s", cfm);
     }
 
+    /* Labels describing an input file. The AES-128 and RC4 branches only report
+     * what an old file already uses; they never select a cipher for output. */
     if (V == 5 && R == 6) {
         strcpy(out->algorithm, "AES-256 (PDF 2.0 / V=5, R=6, AESV3, Algorithm 2.B)");
         strcpy(out->rating, "MAXIMUM");
