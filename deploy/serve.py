@@ -131,6 +131,10 @@ def main():
 
     if is_tls:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        # Post-quantum hybrid key exchange (X25519MLKEM768) is offered automatically,
+        # over TLS 1.3, when this Python is linked to OpenSSL 3.5 or newer. Check with:
+        #   python3 -c "import ssl; print(ssl.OPENSSL_VERSION)"
+        # TLS 1.2 stays allowed because some bundled Pythons use older TLS libraries.
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(certfile=args.cert, keyfile=args.key)
         httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)

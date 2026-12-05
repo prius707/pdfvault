@@ -35,6 +35,11 @@ python3 deploy/serve.py --host 0.0.0.0 --port 8443 \
   --cert pdfvault.local.pem --key pdfvault.local-key.pem
 ```
 
+### Post-Quantum TLS Notes
+- **Hybrid key exchange (X25519MLKEM768)** needs TLS 1.3 plus Caddy 2.10 or newer, or Nginx / Python built on OpenSSL 3.5 or newer (use 3.5.6+). The visiting browser must support it too.
+- **Certificates are not post-quantum yet.** `mkcert` makes RSA 2048-bit server certificates by default (below the 3072-bit minimum used in our audit). For a stronger one, create your own RSA 3072 or P-384 key and signing request, then run `mkcert -csr yourrequest.csr`. Caddy's `tls internal` uses P-256.
+- Details: [`docs/pq-audit-2026-12.md`](../docs/pq-audit-2026-12.md).
+
 ---
 
 ## Option 2: Zero-Server Offline File on Mac (`PDFVault.html`)

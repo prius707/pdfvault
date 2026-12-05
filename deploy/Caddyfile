@@ -6,6 +6,10 @@
 # Run `caddy trust` once on your server (or install Caddy's local root CA on your Mac)
 # for a trusted padlock with zero certificate warnings.
 
+# Post-quantum note: Caddy 2.10 or newer offers hybrid X25519MLKEM768 key exchange
+# by default, so no setting is needed; just keep Caddy up to date. The "tls internal"
+# certificates are elliptic-curve (P-256) and are not post-quantum yet.
+
 pdfvault.local {
     tls internal
 
