@@ -316,6 +316,13 @@
     }
     App.setStatus($('signStatus'), 'info', 'Loading ' + file.name + ' locally…');
     try {
+      if (App.isImageFile && App.isImageFile(file)) {
+        const conv = await App.imageFileToPdfBytes(file);
+        st.rawFileBytes = conv.bytes;
+        st.fileName = App.stripExt(file.name) + '.pdf';
+        await loadUnlockedPdf(conv.bytes, st.fileName);
+        return;
+      }
       const bytes = new Uint8Array(await file.arrayBuffer());
       st.rawFileBytes = bytes;
       st.fileName = file.name;

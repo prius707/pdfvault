@@ -76,7 +76,120 @@
   }
 
   function stripExt(name) {
-    return name.replace(/\.(pdfvault|pdf)$/i, '') || 'document';
+    return name.replace(/\.(pdfvault|pdf|jpe?g|png|webp|gif|bmp|avif|heic)$/i, '') || 'document';
+  }
+
+  function isImageFile(file) {
+    if (!file) return false;
+    if (file.type && file.type.startsWith('image/')) return true;
+    return /\.(jpe?g|png|webp|gif|bmp|avif|heic)$/i.test(file.name || '');
+  }
+
+  function buildJpegPdf(jpegBytes, imgW, imgH, pageW, pageH) {
+    const te = new TextEncoder();
+    const chunks = [];
+    let offset = 0;
+    const offs = [0];
+
+    function pushStr(s) {
+      const b = te.encode(s);
+      chunks.push(b);
+      offset += b.length;
+    }
+    function pushBytes(b) {
+      chunks.push(b);
+      offset += b.length;
+    }
+    function beginObj(id) {
+      offs[id] = offset;
+      pushStr(id + ' 0 obj\n');
+    }
+
+    pushStr('%PDF-1.7\n');
+    pushBytes(new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
+
+    beginObj(1);
+    pushStr('<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+
+    beginObj(2);
+    pushStr('<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
+
+    const pw = pageW.toFixed(2);
+    const ph = pageH.toFixed(2);
+    beginObj(3);
+    pushStr(
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + pw + ' ' + ph + '] ' +
+      '/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n'
+    );
+
+    beginObj(4);
+    pushStr(
+      '<< /Type /XObject /Subtype /Image /Width ' + imgW + ' /Height ' + imgH +
+      ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpegBytes.length +
+      ' >>\nstream\n'
+    );
+    pushBytes(jpegBytes);
+    pushStr('\nendstream\nendobj\n');
+
+    const contentStr = 'q ' + pw + ' 0 0 ' + ph + ' 0 0 cm /Im0 Do Q\n';
+    const contentBytes = te.encode(contentStr);
+    beginObj(5);
+    pushStr('<< /Length ' + contentBytes.length + ' >>\nstream\n');
+    pushBytes(contentBytes);
+    pushStr('endstream\nendobj\n');
+
+    const xrefOff = offset;
+    pushStr('xref\n0 6\n0000000000 65535 f \n');
+    for (let id = 1; id <= 5; id++) {
+      pushStr(String(offs[id]).padStart(10, '0') + ' 00000 n \n');
+    }
+    pushStr('trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + xrefOff + '\n%%EOF\n');
+
+    const out = new Uint8Array(offset);
+    let p = 0;
+    for (const c of chunks) {
+      out.set(c, p);
+      p += c.length;
+    }
+    return out;
+  }
+
+  async function imageFileToPdfBytes(file) {
+    let bmp = null;
+    try {
+      bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    } catch (_) {
+      bmp = await createImageBitmap(file);
+    }
+    try {
+      const maxDim = 2400;
+      const scale = Math.min(1, maxDim / Math.max(bmp.width, bmp.height, 1));
+      const w = Math.max(1, Math.round(bmp.width * scale));
+      const h = Math.max(1, Math.round(bmp.height * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      /* White paper backdrop so transparent PNGs render cleanly on PDF pages */
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(bmp, 0, 0, w, h);
+
+      const blob = await new Promise((resolve, reject) => {
+        canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Failed to encode image.'))), 'image/jpeg', 0.92);
+      });
+      const jpegBytes = new Uint8Array(await blob.arrayBuffer());
+
+      /* Match Letter width (612 pt portrait, 792 pt landscape) preserving exact aspect ratio */
+      const pageW = w > h ? 792 : 612;
+      const pageH = pageW * (h / w);
+      const pdfBytes = buildJpegPdf(jpegBytes, w, h, pageW, pageH);
+      zeroU8(jpegBytes);
+      return { bytes: pdfBytes, imgW: w, imgH: h, pageW, pageH };
+    } finally {
+      if (bmp && typeof bmp.close === 'function') bmp.close();
+    }
   }
 
   function makeBatchFilename(origName, vaultMode) {
@@ -551,16 +664,18 @@
       const sub = document.createElement('div');
       sub.className = 'file-sub';
 
-      const bInfo = ratingBadgeInfo(item.inspect);
+      const bInfo = item.isImage ? { cls: 'badge-neutral', text: 'Image' } : ratingBadgeInfo(item.inspect);
       const badge = document.createElement('span');
       badge.className = 'badge ' + bInfo.cls;
       badge.textContent = item.inspectErr ? 'Error' : bInfo.text;
       sub.appendChild(badge);
 
       const infoSpan = document.createElement('span');
-      const pgLabel = item.inspect && item.inspect.page_count >= 0
-        ? item.inspect.page_count + ' pg'
-        : (item.inspect && item.inspect.encrypted ? 'locked' : '…');
+      const pgLabel = item.isImage
+        ? (item.imgDims + ' · 1 pg')
+        : (item.inspect && item.inspect.page_count >= 0
+          ? item.inspect.page_count + ' pg'
+          : (item.inspect && item.inspect.encrypted ? 'locked' : '…'));
       infoSpan.textContent = formatBytes(item.size) + ' · ' + pgLabel;
       sub.appendChild(infoSpan);
 
@@ -574,7 +689,8 @@
       pgLbl.textContent = 'Pages';
       const pgInp = document.createElement('input');
       pgInp.type = 'text';
-      pgInp.placeholder = 'all (1-3, 5)';
+      pgInp.placeholder = item.isImage ? '1 page' : 'all (1-3, 5)';
+      pgInp.disabled = !!item.isImage;
       pgInp.value = item.pages;
       pgInp.addEventListener('input', () => { item.pages = pgInp.value; });
       pgWrap.appendChild(pgLbl);
@@ -656,16 +772,37 @@
   async function addFilesToQueue(files, prefillUnlockPw) {
     setStatus($('protectStatus'), '', '');
     for (const file of files) {
-      const buf = await file.arrayBuffer();
-      const bytes = new Uint8Array(buf);
+      let bytes = null;
+      let isImage = false;
+      let imgDims = '';
+      let initialInspect = null;
+
+      if (isImageFile(file)) {
+        try {
+          const conv = await imageFileToPdfBytes(file);
+          bytes = conv.bytes;
+          isImage = true;
+          imgDims = conv.imgW + '×' + conv.imgH;
+          initialInspect = { encrypted: false, is_vault: false, page_count: 1, rating: 'IMAGE' };
+        } catch (err) {
+          setStatus($('protectStatus'), 'err', 'Could not decode image "' + file.name + '": ' + (err && err.message ? err.message : err));
+          continue;
+        }
+      } else {
+        const buf = await file.arrayBuffer();
+        bytes = new Uint8Array(buf);
+      }
+
       const item = {
         id: state.nextFileId++,
         name: file.name,
         size: bytes.length,
         bytes,
+        isImage,
+        imgDims,
         pages: '',
         unlockPassword: prefillUnlockPw || '',
-        inspect: null,
+        inspect: initialInspect,
         inspectErr: null
       };
       state.queue.push(item);
@@ -679,7 +816,7 @@
       }
 
       renderQueue();
-      if (state.ready) {
+      if (!isImage && state.ready) {
         try {
           item.inspect = await rpc('inspect', { bytes: item.bytes, testPassword: item.unlockPassword });
         } catch (err) {
@@ -1157,6 +1294,8 @@
     stripExt,
     formatBytes,
     zeroU8,
+    isImageFile,
+    imageFileToPdfBytes,
     registerWipeHook: (fn) => { if (typeof fn === 'function') state.wipeHooks.push(fn); },
     addBytesToProtectQueue: async (bytes, name) => {
       const f = new File([bytes], name, { type: 'application/pdf' });

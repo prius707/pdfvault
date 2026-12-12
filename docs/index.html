@@ -50,10 +50,10 @@
             </div>
           </div>
 
-          <input type="file" id="fileInputProtect" accept=".pdf,.pdfvault,application/pdf" multiple class="hidden">
-          <div class="dropzone" id="dropProtect" tabindex="0" role="button" aria-label="Drop PDF or .pdfvault files here or browse">
-            <strong>Drop PDFs or .pdfvault files here, or browse</strong>
-            <span>Processed locally in WebAssembly</span>
+          <input type="file" id="fileInputProtect" accept=".pdf,.pdfvault,application/pdf,image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif" multiple class="hidden">
+          <div class="dropzone" id="dropProtect" tabindex="0" role="button" aria-label="Drop PDFs, images, or .pdfvault files here or browse">
+            <strong>Drop PDFs, images, or .pdfvault files here, or browse</strong>
+            <span>Mix PDFs and JPG/PNG/WebP images in any order · EXIF stripped locally</span>
           </div>
 
           <div class="file-list" id="fileList"></div>
@@ -204,13 +204,13 @@
             <h2 class="sec-title">Sign &amp; Edit</h2>
             <div class="toolbar">
               <span class="sec-meta" id="signFileSub">No PDF loaded</span>
-              <button type="button" class="btn btn-sm" id="btnSignOpen">Open PDF…</button>
+              <button type="button" class="btn btn-sm" id="btnSignOpen">Open file…</button>
             </div>
           </div>
 
-          <input type="file" id="fileInputSign" accept=".pdf,.pdfvault,application/pdf" class="hidden">
-          <div class="dropzone" id="dropSign" tabindex="0" role="button" aria-label="Drop a PDF or .pdfvault file to sign and edit">
-            <strong>Drop a PDF or .pdfvault here, or browse</strong>
+          <input type="file" id="fileInputSign" accept=".pdf,.pdfvault,application/pdf,image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif" class="hidden">
+          <div class="dropzone" id="dropSign" tabindex="0" role="button" aria-label="Drop a PDF, image, or .pdfvault file to sign and edit">
+            <strong>Drop a PDF, image, or .pdfvault here, or browse</strong>
             <span>Draw or type signatures, add text, dates, marks, or whiteout</span>
           </div>
 
@@ -477,7 +477,7 @@
   </footer>
 
   <script src="./engine.js" integrity="sha384-nZ8F3kH8yrS0d9CEJFGXEf/p9SniF/T157OgfU5CCfxxvX3Y/okCTCOomKLdxSUg"></script>
-  <script src="./app.js" integrity="sha384-e6+z5smrictX/NYH44IHfJph57wr+eGCN+8Zpg+r579MofmhvRkJ7MRHwjhaDGFL"></script>
-  <script src="./sign.js" integrity="sha384-2iosq9ARLlM7vm8LYP5Tan+gDEhuuwUKDrG0upPamhzo5CMiS6JHMJd+hXwvbMo+"></script>
+  <script src="./app.js" integrity="sha384-F1kmJTLuBzGhue2Tg4rPSj21brMSOW6nY00f4Gxdn0Jyx8eWGiGF8/ESpkdZf1Ox"></script>
+  <script src="./sign.js" integrity="sha384-PKICsW2tcv6/TEeFSREJkF1nr4gLRIgFkGk1jh2R+/Cbsfwa+72uL/5GWUTisJzl"></script>
 </body>
 </html>
