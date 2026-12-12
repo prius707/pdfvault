@@ -216,14 +216,15 @@ bool pv_aes256_gcm_decrypt(const uint8_t key[32], const uint8_t nonce[12],
     return ok;
 }
 
-/* Windows Unicode NFC normalization via built-in Normaliz.dll */
+/* Windows Unicode NFKC normalization via built-in Normaliz.dll (matches the web app) */
 size_t pv_prepare_password_utf8(const char *pw, uint8_t out[128]) {
     if (!pw || !pw[0]) return 0;
     int wlen = MultiByteToWideChar(CP_UTF8, 0, pw, -1, NULL, 0);
     if (wlen > 1 && wlen < 1024) {
         WCHAR wbuf[1024], nbuf[1024];
         if (MultiByteToWideChar(CP_UTF8, 0, pw, -1, wbuf, 1024) > 0) {
-            int nlen = NormalizeString(NormalizationC, wbuf, -1, nbuf, 1024);
+            /* NFKC (SASLprep's normalization, ISO 32000-2 R=6) — identical to the web app */
+            int nlen = NormalizeString(NormalizationKC, wbuf, -1, nbuf, 1024);
             if (nlen > 0) {
                 char u8[1024];
                 int u8len = WideCharToMultiByte(CP_UTF8, 0, nbuf, -1, u8, sizeof(u8), NULL, NULL);

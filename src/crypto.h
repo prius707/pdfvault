@@ -48,7 +48,7 @@ bool pv_aes_cbc_decrypt_iv_pad(const uint8_t *key, size_t key_len,
                                const uint8_t *ct, size_t ct_len,
                                uint8_t **out, size_t *out_len);
 
-/* UTF-8 password normalization (NFC on Windows via Normaliz.dll, UTF-8 truncate <= 127 bytes) */
+/* UTF-8 password normalization (NFKC: Normaliz.dll on Windows, String.normalize in the web app; truncate <= 127 bytes) */
 size_t pv_prepare_password_utf8(const char *pw, uint8_t out[128]);
 
 /* ISO 32000-2 Algorithm 2.B (V=5, R=6 hardened KDF) */

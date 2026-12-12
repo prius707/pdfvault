@@ -329,6 +329,7 @@ int pv_wasm_inspect_ex(const uint8_t *data, size_t len, const char *test_pw,
     jb_raw(&j, ",\"algorithm\":"); jb_str(&j, r.algorithm);
     jb_raw(&j, ",\"rating\":"); jb_str(&j, r.rating);
     jb_raw(&j, ",\"permissions\":"); jb_str(&j, r.permissions);
+    jb_raw(&j, ",\"p_value\":"); jb_int(&j, (long long)r.P);
     jb_raw(&j, ",\"password_status\":"); jb_str(&j, r.password_status);
     jb_raw(&j, "}");
     return 1;
@@ -521,10 +522,26 @@ int pv_wasm_combine_encrypt_ex(const char *user_pw, const char *owner_pw,
         ins[i].password = g_inputs[i].password;
     }
 
+    /* With a keyfile, the owner password must ALSO require the keyfile: in AES-256 R=6 the
+       owner password unwraps the same file key as the open password, so a plain owner
+       password would silently bypass 2FA. */
+    char owner_derived[96] = {0};
+    const char *eff_owner = (owner_pw && owner_pw[0]) ? owner_pw : NULL;
+    if (eff_owner && used_kf) {
+        eff_owner = derive_effective_pw(owner_pw, kf, kf_len, owner_derived, NULL);
+        if (!eff_owner) {
+            pv_secure_zero(derived, sizeof(derived));
+            free(ins);
+            pv_wasm_inputs_reset();
+            set_wasm_err("Failed to hash keyfile.");
+            return 0;
+        }
+    }
+
     pv_protect_opts opts;
     memset(&opts, 0, sizeof(opts));
     opts.user_password = vault_mode ? NULL : ((eff_pw && eff_pw[0]) ? eff_pw : NULL);
-    opts.owner_password = vault_mode ? NULL : ((owner_pw && owner_pw[0]) ? owner_pw : NULL);
+    opts.owner_password = vault_mode ? NULL : eff_owner;
     opts.strip_metadata = (flags & 1u) != 0;
     opts.add_bookmarks = (flags & 2u) != 0;
     opts.deduplicate_streams = (flags & 4u) != 0;
@@ -544,6 +561,7 @@ int pv_wasm_combine_encrypt_ex(const char *user_pw, const char *owner_pw,
     memset(&res, 0, sizeof(res));
     bool ok = pv_combine_and_encrypt(ins, g_input_count, &opts, &res, g_err, sizeof(g_err));
     free(ins);
+    pv_secure_zero(owner_derived, sizeof(owner_derived));
 
     /* Immediately wipe all copied input PDFs & unlock passwords from WASM heap */
     pv_wasm_inputs_reset();
@@ -747,6 +765,34 @@ int pv_wasm_edits_add_image(int page_idx, double x, double y, double w, double h
     it->e.rgb_len = rgb_len;
     it->e.alpha_data = it->owned_alpha;
     it->e.alpha_len = it->owned_alpha ? alpha_len : 0;
+    it->e.flate_compressed = (flate_compressed != 0);
+    return 1;
+}
+
+/* Secure redaction: replace a whole page with a rendered RGB image (redaction boxes burned in) */
+PV_EXPORT("pv_edits_add_flatten")
+int pv_wasm_edits_add_flatten(int page_idx, int img_w, int img_h,
+                              const uint8_t *rgb_data, size_t rgb_len, int flate_compressed) {
+    g_err[0] = '\0';
+    if (!rgb_data || rgb_len == 0 || img_w <= 0 || img_h <= 0 || img_w > 20000 || img_h > 20000) {
+        set_wasm_err("Invalid redaction page image.");
+        return 0;
+    }
+    if (!flate_compressed && rgb_len != (size_t)img_w * (size_t)img_h * 3u) {
+        set_wasm_err("Redaction image size mismatch.");
+        return 0;
+    }
+    wasm_edit_item *it = alloc_edit_slot();
+    if (!it) return 0;
+    it->owned_rgb = (uint8_t *)malloc(rgb_len);
+    if (!it->owned_rgb) { g_edit_count--; set_wasm_err("Out of memory."); return 0; }
+    memcpy(it->owned_rgb, rgb_data, rgb_len);
+    it->e.kind = PV_EDIT_FLATTEN;
+    it->e.page_index = page_idx;
+    it->e.img_w = img_w;
+    it->e.img_h = img_h;
+    it->e.rgb_data = it->owned_rgb;
+    it->e.rgb_len = rgb_len;
     it->e.flate_compressed = (flate_compressed != 0);
     return 1;
 }

@@ -42,7 +42,7 @@ static int run_cli(int argc, char **argv) {
     if (argc < 2 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
         printf("PDFVault Portable — Ultra-Tiny PDF Combiner & AES-256 (R=6) Protector\n\n"
                "USAGE:\n"
-               "  combine -o <out.pdf> -pw <password> [-vault] [flags] <in1.pdf[::pages]> [in2.pdf ...]\n"
+               "  combine -o <out.pdf> -pw <password> [-vault] [-view-only] [flags] <in1.pdf[::pages]> [in2.pdf ...]\n"
                "  inspect [-pw <password>] <file.pdf|file.pdfvault>\n"
                "  decrypt -o <out.pdf> -pw <password> <locked.pdf|locked.pdfvault>\n"
                "  keygen [-mode pq42|max127|clean32|grouped|phrase12|phrase8] [-all]\n");
@@ -157,7 +157,12 @@ static int run_cli(int argc, char **argv) {
         opts.strip_metadata = true;
         opts.add_bookmarks = true;
         opts.deduplicate_streams = true;
+        /* Permissions are honor-system flags: allow everything unless -view-only is given */
+        opts.perms.allow_print_high = opts.perms.allow_print_low = true;
+        opts.perms.allow_copy = opts.perms.allow_modify = true;
+        opts.perms.allow_annotate = opts.perms.allow_forms = opts.perms.allow_assemble = true;
         opts.perms.allow_access = true;
+        bool view_only = false;
 
         const char **specs = (const char **)calloc((size_t)argc, sizeof(char *));
         size_t n_specs = 0;
@@ -177,10 +182,22 @@ static int run_cli(int argc, char **argv) {
             else if (strcmp(argv[i], "-keep-metadata") == 0) opts.strip_metadata = false;
             else if (strcmp(argv[i], "-no-bookmarks") == 0) opts.add_bookmarks = false;
             else if (strcmp(argv[i], "-no-password") == 0) opts.allow_unencrypted = true;
+            else if (strcmp(argv[i], "-view-only") == 0) view_only = true;
             else specs[n_specs++] = argv[i];
         }
 
         if (n_specs == 0) { free(specs); fprintf(stderr, "Error: specify at least one PDF.\n"); return 1; }
+        if (view_only) {
+            pv_permissions ro = {0};
+            ro.allow_access = true;
+            for (int i = 2; i < argc; i++) { /* -allow-* flags still re-enable individual rights */
+                if (strcmp(argv[i], "-allow-print") == 0) ro.allow_print_high = true;
+                else if (strcmp(argv[i], "-allow-copy") == 0) ro.allow_copy = true;
+                else if (strcmp(argv[i], "-allow-modify") == 0) ro.allow_modify = true;
+                else if (strcmp(argv[i], "-allow-annotate") == 0) { ro.allow_annotate = true; ro.allow_forms = true; }
+            }
+            opts.perms = ro;
+        }
 
         char gen_buf[160] = {0};
         if (gen_phrase) { pv_generate_passphrase(12, gen_buf, sizeof(gen_buf)); user_pw = gen_buf; }

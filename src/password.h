@@ -21,7 +21,7 @@ typedef struct {
     bool exceeds_pdf_limit;
     char label[48];
     char crack_time_pdf[48];   /* AI + 8x GPU rig @ 1,000,000 guesses/sec (PDF R=6) */
-    char crack_time_vault[48]; /* AI + 8x GPU rig @ 20 guesses/sec (Argon2id 64 MiB) */
+    char crack_time_vault[48]; /* AI + 8x GPU rig @ ~5,000 guesses/sec (Argon2id 64 MiB, 4 passes) */
     char warnings[192];
 } pv_pw_analysis;
 

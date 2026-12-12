@@ -7,7 +7,7 @@
   <meta name="referrer" content="no-referrer">
   <title>PDFVault</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23191918'/%3E%3Crect x='9' y='15' width='14' height='10' rx='1.5' fill='none' stroke='%23f5f4ef' stroke-width='2'/%3E%3Cpath d='M12 15v-3a4 4 0 0 1 8 0v3' fill='none' stroke='%23f5f4ef' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./style.css" integrity="sha384-nfbCxWSJAuOfj72umM9xvex4aHwig0L/F6rce1sdfBW5FdHBrU2EAheWtdxQo58G">
+  <link rel="stylesheet" href="./style.css" integrity="sha384-NU8dBKp6euzyWkvbGuytjAMVPQK3Po7zc5ZLm2znp68WddmUWyH14ozHjCqUYj78">
 </head>
 <body>
   <header class="site-header">
@@ -61,7 +61,7 @@
           <div class="action-bar mt-10">
             <div class="mode-pills">
               <label class="check"><input type="radio" name="outMode" value="combine" checked><span>Combine into 1 PDF</span></label>
-              <label class="check"><input type="radio" name="outMode" value="batch"><span>Keep separate files</span></label>
+              <label class="check"><input type="radio" name="outMode" value="batch"><span>Keep separate files (one .zip)</span></label>
             </div>
             <button type="button" class="btn btn-sm" id="btnCombineOnly" disabled>Combine without password</button>
           </div>
@@ -126,7 +126,7 @@
             </label>
             <label class="check">
               <input type="checkbox" id="optSanitize" checked>
-              <span>Sanitize active content<small>Strip JS, OpenAction, AA &amp; Launch</small></span>
+              <span>Sanitize active content<small>Strip JavaScript, auto-actions, launch/remote links &amp; embedded files</small></span>
             </label>
             <label class="check">
               <input type="checkbox" id="optBookmarks" checked>
@@ -165,16 +165,18 @@
             <summary>PDF permissions &amp; owner password</summary>
             <div class="advanced-body">
               <div class="field">
-                <label for="ownerPwInput">Owner password (blank = random 256-bit key)</label>
+                <label for="ownerPwInput">Owner password (leave blank — recommended)</label>
                 <input type="password" id="ownerPwInput" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Random 256-bit key">
+                <div class="field-hint">The owner password also <strong>opens</strong> the PDF with full access, so it must be as strong as the open password. Blank uses an unguessable random key.</div>
               </div>
+              <div class="field-hint mb-8">Permissions are honor-system flags: Acrobat and Chrome obey them, but anyone with the open password can remove them. The open password is the real protection.</div>
               <div class="opts-grid">
-                <label class="check"><input type="checkbox" id="permPrintHigh"><span>High-res print</span></label>
-                <label class="check"><input type="checkbox" id="permPrintLow"><span>Low-res print</span></label>
-                <label class="check"><input type="checkbox" id="permCopy"><span>Copy text &amp; images</span></label>
-                <label class="check"><input type="checkbox" id="permModify"><span>Modify document</span></label>
-                <label class="check"><input type="checkbox" id="permAnnotate"><span>Annotate &amp; fill forms</span></label>
-                <label class="check"><input type="checkbox" id="permAssemble"><span>Assemble pages</span></label>
+                <label class="check"><input type="checkbox" id="permPrintHigh" checked><span>High-res print</span></label>
+                <label class="check"><input type="checkbox" id="permPrintLow" checked><span>Low-res print</span></label>
+                <label class="check"><input type="checkbox" id="permCopy" checked><span>Copy text &amp; images</span></label>
+                <label class="check"><input type="checkbox" id="permModify" checked><span>Modify document</span></label>
+                <label class="check"><input type="checkbox" id="permAnnotate" checked><span>Annotate &amp; fill forms</span></label>
+                <label class="check"><input type="checkbox" id="permAssemble" checked><span>Assemble pages</span></label>
                 <label class="check"><input type="checkbox" id="permAccess" checked><span>Accessibility</span></label>
               </div>
             </div>
@@ -210,7 +212,7 @@
           <input type="file" id="fileInputSign" accept=".pdf,.pdfvault,application/pdf,image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif" class="hidden">
           <div class="dropzone" id="dropSign" tabindex="0" role="button" aria-label="Drop a PDF, image, or .pdfvault file to sign and edit">
             <strong>Drop a PDF, image, or .pdfvault here, or browse</strong>
-            <span>Draw or type signatures, add text, dates, marks, or whiteout</span>
+            <span>Draw or type signatures, add text, dates, marks, or redact</span>
           </div>
 
           <form id="signUnlockBar" class="sign-unlock-bar hidden" autocomplete="off">
@@ -228,7 +230,8 @@
               <button type="button" class="btn btn-sm" id="btnToolDate">+ Date</button>
               <button type="button" class="btn btn-sm" id="btnToolCheck">+ ✓</button>
               <button type="button" class="btn btn-sm" id="btnToolCross">+ ✗</button>
-              <button type="button" class="btn btn-sm" id="btnToolWhiteout">+ Whiteout</button>
+              <button type="button" class="btn btn-sm" id="btnToolWhiteout" title="Visual cover only — the text underneath stays in the PDF and can still be copied">+ Cover box</button>
+              <button type="button" class="btn btn-sm" id="btnToolRedact" title="Permanently removes everything under the box (the page is converted to an image)">+ Redact</button>
               <span class="sign-toolbar-sep" aria-hidden="true"></span>
               <button type="button" class="btn btn-sm" id="btnSignUndo" disabled>Undo</button>
               <button type="button" class="btn btn-sm btn-danger" id="btnSignClearPage" disabled>Clear page</button>
@@ -467,6 +470,11 @@
     </section>
   </main>
 
+  <div class="idle-banner hidden" id="idleBanner" role="alert">
+    <span id="idleBannerText">Inactive — wiping files and passwords soon.</span>
+    <button type="button" class="btn btn-sm" id="btnIdleStay">Keep working</button>
+  </div>
+
   <footer class="site-footer">
     <div class="footer-row">
       <span class="mono" id="footerMeta">Local execution · auto-wipes after 5m idle</span>
@@ -475,8 +483,8 @@
     <div class="integrity-box hidden" id="integrityBox"></div>
   </footer>
 
-  <script src="./engine.js" integrity="sha384-nZ8F3kH8yrS0d9CEJFGXEf/p9SniF/T157OgfU5CCfxxvX3Y/okCTCOomKLdxSUg"></script>
-  <script src="./app.js" integrity="sha384-swzy8jgWhogA8SmjbnzuOLBCI+eIoXQ/aDd6ZkVvFo2oiyoHJt3IhzpdIoDacYFS"></script>
-  <script src="./sign.js" integrity="sha384-PKICsW2tcv6/TEeFSREJkF1nr4gLRIgFkGk1jh2R+/Cbsfwa+72uL/5GWUTisJzl"></script>
+  <script src="./engine.js" integrity="sha384-JBh3fNriiX85TlSw5aVstsz8gaMYwYRwRH7haR9zPyvzePOKpe7VWD4G8jvkOdwN"></script>
+  <script src="./app.js" integrity="sha384-yk0w5nug8/hDFWDVUj5biuB5Cd7bm3G3RXHzrDr7A/Sy3ZSgWZYYkC64lO5sQRH1"></script>
+  <script src="./sign.js" integrity="sha384-V71P/XSy9LBTBmLojl20EqzXQWjudo5a+XPP3SjTLoMb033yov05jWZoLNOEv5lG"></script>
 </body>
 </html>

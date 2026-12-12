@@ -122,6 +122,7 @@ typedef struct {
     HWND hStatus;
 
     wchar_t last_copied_pw[256];
+    bool gen_unsaved; /* generated password never copied/revealed: block Protect (lockout guard) */
 } app_state;
 
 static app_state g_app;
@@ -748,6 +749,17 @@ static void start_protect_job(void) {
     bool batch = is_checked(g_app.hBatch);
     bool vault = is_checked(g_app.hVaultMode);
 
+    if (g_app.gen_unsaved) {
+        pv_secure_zero(upw, sizeof(upw));
+        pv_secure_zero(opw, sizeof(opw));
+        MessageBoxW(g_app.hwnd,
+                    L"You generated a password but have not copied or revealed it.\n\n"
+                    L"Click Copy (30s) or check Show and save it in your password manager first \u2014 "
+                    L"without it the protected file can never be opened.",
+                    L"Save the password first", MB_OK | MB_ICONWARNING);
+        return;
+    }
+
     /* AI-Resistance Minimum Strength Gate */
     pv_pw_analysis an;
     pv_analyze_password(upw, &an);
@@ -767,6 +779,27 @@ static void start_protect_job(void) {
             pv_secure_zero(upw, sizeof(upw));
             pv_secure_zero(opw, sizeof(opw));
             return;
+        }
+    }
+
+    /* The owner password unwraps the same AES-256 file key as the open password */
+    if (!vault && opw[0]) {
+        pv_pw_analysis oan;
+        pv_analyze_password(opw, &oan);
+        if (oan.effective_bits < min_bits) {
+            char owarn[512];
+            snprintf(owarn, sizeof(owarn),
+                     "The Owner Password is %s (~%d bits) but it ALSO opens this PDF with full access.\n\n"
+                     "Leave it blank (a random 256-bit key is used) or make it as strong as the Open Password.\n\n"
+                     "Use this weak owner password anyway?", oan.label, oan.effective_bits);
+            wchar_t wowarn[512];
+            u82w(owarn, wowarn, 512);
+            if (MessageBoxW(g_app.hwnd, wowarn, L"Weak Owner Password",
+                            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+                pv_secure_zero(upw, sizeof(upw));
+                pv_secure_zero(opw, sizeof(opw));
+                return;
+            }
         }
     }
 
@@ -1037,6 +1070,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             int id = LOWORD(wParam);
             int code = HIWORD(wParam);
             if (id == ID_EDIT_USERPW && code == EN_CHANGE) {
+                g_app.gen_unsaved = false; /* typed (or cleared) by the user */
                 update_strength_ui();
                 return 0;
             }
@@ -1125,6 +1159,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     break;
 
                 case ID_CHK_SHOWPW: {
+                    if (is_checked(g_app.hShowPW)) g_app.gen_unsaved = false;
                     WPARAM ch = is_checked(g_app.hShowPW) ? 0 : (WPARAM)0x25CF;
                     SendMessageW(g_app.hUserPW, EM_SETPASSWORDCHAR, ch, 0);
                     SendMessageW(g_app.hConfirmPW, EM_SETPASSWORDCHAR, ch, 0);
@@ -1147,8 +1182,9 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                         pv_secure_zero(pw, sizeof(pw));
                         pv_secure_zero(wpw, sizeof(wpw));
                         update_strength_ui();
+                        g_app.gen_unsaved = !is_checked(g_app.hShowPW);
                         char msg[192];
-                        snprintf(msg, sizeof(msg), "Generated %s (hidden — click Copy (30s) or check Show).",
+                        snprintf(msg, sizeof(msg), "Generated %s — copy it to your password manager before protecting.",
                                  pv_preset_label(preset));
                         set_status_u8(msg);
                     }
@@ -1158,6 +1194,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     wchar_t wpw[256];
                     GetWindowTextW(g_app.hUserPW, wpw, 256);
                     if (wpw[0] && copy_secret_to_clipboard(wpw)) {
+                        g_app.gen_unsaved = false;
                         set_status_u8("Password copied (hidden from Windows Clipboard History; auto-clears in 30s).");
                     }
                     pv_secure_zero(wpw, sizeof(wpw));
@@ -1311,7 +1348,7 @@ int pv_run_win_gui(HINSTANCE hInst, int argc, wchar_t **argv) {
     mkctrl(L"STATIC", L"Owner PW (opt.):", WS_CHILD | WS_VISIBLE, 0, 16, 388, 118, 20, 0, false);
     g_app.hOwnerPW = mkctrl(L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD,
                             WS_EX_CLIENTEDGE, 138, 385, 450, 24, ID_EDIT_OWNERPW, false);
-    mkctrl(L"STATIC", L"Leave Owner PW blank to auto-generate a unique 256-bit CSPRNG owner key.",
+    mkctrl(L"STATIC", L"Leave blank (recommended): the owner password also fully opens the PDF.",
            WS_CHILD | WS_VISIBLE, 0, 138, 412, 450, 18, 0, false);
 
     /* Section 3: Permissions & Hardening */
@@ -1325,9 +1362,14 @@ int pv_run_win_gui(HINSTANCE hInst, int argc, wchar_t **argv) {
     g_app.hBookmarks  = mkctrl(L"BUTTON", L"Add Bookmarks per Combined File", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 304, 512, 275, 22, ID_CHK_BOOKMARKS, false);
     g_app.hAntiScreen = mkctrl(L"BUTTON", L"Block Screen Capture / Recall", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 20, 536, 268, 22, ID_CHK_ANTISCREEN, false);
     g_app.hAutoClear  = mkctrl(L"BUTTON", L"Auto-Clear Passwords After Save", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 304, 536, 275, 22, ID_CHK_AUTOCLEAR, false);
-    g_app.hVaultMode  = mkctrl(L"BUTTON", L"Paranoid Vault: Argon2id (64 MB RAM) + AES-256-GCM (.pdfvault) — 50,000x harder vs AI/GPU",
+    g_app.hVaultMode  = mkctrl(L"BUTTON", L"Paranoid Vault: Argon2id (64 MB RAM) + AES-256-GCM (.pdfvault) — memory-hard vs GPU cracking",
                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 20, 562, 566, 22, ID_CHK_VAULTMODE, true);
 
+    /* Permissions are honor-system flags; default to allowing everything (the password is the protection) */
+    set_checked(g_app.hPrint, true);
+    set_checked(g_app.hCopy, true);
+    set_checked(g_app.hModify, true);
+    set_checked(g_app.hAnnotate, true);
     set_checked(g_app.hStripMeta, true);
     set_checked(g_app.hBookmarks, true);
     set_checked(g_app.hAntiScreen, true);

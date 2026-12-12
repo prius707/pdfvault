@@ -1,6 +1,6 @@
 # PDFVault Web — Local Domain & macOS Setup
 
-PDFVault Web compiles the **exact same C engine** as `PDFVault.exe` to **146 KB WebAssembly** (`web/pdfvault.wasm`).
+PDFVault Web compiles the **exact same C engine** as `PDFVault.exe` to **181 KB WebAssembly** (`web/pdfvault.wasm`).
 Every operation (PDF parsing, combining, AES-256 R=6, Argon2id 64 MiB + AES-256-GCM `.pdfvault`, decryption, and CSPRNG password generation) executes **100% locally inside your browser**. Zero bytes are ever uploaded to your server or the internet.
 
 ---
@@ -39,7 +39,7 @@ python3 deploy/serve.py --host 0.0.0.0 --port 8443 \
 
 ## Option 2: Zero-Server Offline File on Mac (`PDFVault.html`)
 
-Just copy `PDFVault.html` (**266 KB**) to your Mac and double-click it to open in Safari, Chrome, or Firefox.
+Just copy `PDFVault.html` (**~440 KB**) to your Mac and double-click it to open in Safari, Chrome, or Firefox. Check it first with `sha256sum -c SHA256SUMS` (in the repository root).
 - Contains the entire UI, CSS, Web Worker, and WebAssembly engine in **one self-contained file**.
 - Enforces `Content-Security-Policy: connect-src 'none'` — the browser itself blocks all network calls.
 - You can also rename `PDFVault.html` to `index.html` and drop it on any static web host or local domain.
@@ -50,5 +50,5 @@ Just copy `PDFVault.html` (**266 KB**) to your Mac and double-click it to open i
 - **Zero-knowledge static hosting**: Your server only serves read-only static files; PDFs and passwords never leave the client browser.
 - **Strict CSP**: Blocks all third-party scripts, fonts, CDNs, framing, form submissions, and outbound connections (`connect-src 'none'` in `PDFVault.html`, `connect-src 'self'` for loading `pdfvault.wasm` in `web/`).
 - **Zero persistence**: No cookies, no `localStorage`, no `sessionStorage`, no IndexedDB, `Cache-Control: no-store`.
-- **Memory hygiene**: Passwords are hidden by default, normalized with NFKC, and overwritten with zeros (`pv_secure_zero`) in WebAssembly linear memory immediately after each operation.
+- **Memory hygiene**: Passwords are hidden by default, normalized with NFKC (identically in the web app and `PDFVault.exe`), and overwritten with zeros (`pv_secure_zero`) in WebAssembly linear memory after each operation. *Wipe RAM* and the 5-minute idle wipe restart the worker so its memory is released. (JavaScript strings cannot be zeroed, so treat this as best-effort hygiene, not a guarantee.)
 - **Cross-compatible**: `.pdf` (AES-256 R=6) files open in Preview.app on Mac, Acrobat, Chrome, Safari, Firefox, and Edge. `.pdfvault` (Argon2id 64 MiB + AES-256-GCM) files unlock identically in both **PDFVault Web** and **`PDFVault.exe`**.

@@ -24,11 +24,19 @@
     decryptKf: null,
     clipTimer: null,
     clipCountdown: null,
-    idleTimer: null,
+    clipHoldsSecret: false,   /* only clear the clipboard if WE put a password there */
+    genPwUnsaved: false,      /* a generated password was never copied/revealed: block Protect */
+    lastActivity: Date.now(),
+    idleTick: null,
     pwVisible: false,
     decPwVisible: false,
-    wipeHooks: []
+    readyPromise: null,
+    needsRespawn: false,      /* restart the worker before the next call (after a crash or big job) */
+    wipeHooks: [],
+    sensitiveProbes: []
   };
+
+  const RESPAWN_AFTER_BYTES = 768 * 1024 * 1024;
 
   /* ---------- Utilities ---------- */
 
@@ -63,7 +71,114 @@
 
   function triggerDownload(bytes, filename) {
     const isBin = /\.(pdfvault|key)$/i.test(filename);
-    const blob = new Blob([bytes], { type: isBin ? 'application/octet-stream' : 'application/pdf' });
+    triggerDownloadBlob(new Blob([bytes], { type: isBin ? 'application/octet-stream' : 'application/pdf' }), filename);
+  }
+
+  /* ---------- Minimal ZIP writer (stored entries, UTF-8 names) for batch output ---------- */
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32(u8) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < u8.length; i++) c = CRC_TABLE[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  /* files: [{ name, bytes: Uint8Array }] -> Blob (PDFs are already compressed, so entries are stored) */
+  function buildZip(files) {
+    const te = new TextEncoder();
+    const now = new Date();
+    const dosTime = ((now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1)) & 0xFFFF;
+    const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()) & 0xFFFF;
+    const parts = [];
+    const central = [];
+    let offset = 0;
+    for (const f of files) {
+      const name = te.encode(f.name);
+      const data = f.bytes;
+      const crc = crc32(data);
+      const lh = new DataView(new ArrayBuffer(30));
+      lh.setUint32(0, 0x04034b50, true);
+      lh.setUint16(4, 20, true);
+      lh.setUint16(6, 0x0800, true);          /* bit 11: UTF-8 file name */
+      lh.setUint16(8, 0, true);               /* stored */
+      lh.setUint16(10, dosTime, true);
+      lh.setUint16(12, dosDate, true);
+      lh.setUint32(14, crc, true);
+      lh.setUint32(18, data.length, true);
+      lh.setUint32(22, data.length, true);
+      lh.setUint16(26, name.length, true);
+      lh.setUint16(28, 0, true);
+      parts.push(new Uint8Array(lh.buffer), name, data);
+
+      const ch = new DataView(new ArrayBuffer(46));
+      ch.setUint32(0, 0x02014b50, true);
+      ch.setUint16(4, 20, true);
+      ch.setUint16(6, 20, true);
+      ch.setUint16(8, 0x0800, true);
+      ch.setUint16(10, 0, true);
+      ch.setUint16(12, dosTime, true);
+      ch.setUint16(14, dosDate, true);
+      ch.setUint32(16, crc, true);
+      ch.setUint32(20, data.length, true);
+      ch.setUint32(24, data.length, true);
+      ch.setUint16(28, name.length, true);
+      ch.setUint32(42, offset, true);
+      central.push(new Uint8Array(ch.buffer), name);
+      offset += 30 + name.length + data.length;
+    }
+    let cdSize = 0;
+    for (const p of central) cdSize += p.length;
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, files.length, true);
+    end.setUint16(10, files.length, true);
+    end.setUint32(12, cdSize, true);
+    end.setUint32(16, offset, true);
+    return new Blob(parts.concat(central, [new Uint8Array(end.buffer)]), { type: 'application/zip' });
+  }
+
+  function uniqueName(name, used) {
+    if (!used.has(name.toLowerCase())) { used.add(name.toLowerCase()); return name; }
+    const dot = name.lastIndexOf('.');
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : '';
+    for (let i = 2; ; i++) {
+      const cand = stem + ' (' + i + ')' + ext;
+      if (!used.has(cand.toLowerCase())) { used.add(cand.toLowerCase()); return cand; }
+    }
+  }
+
+  /* ---------- Crack-time estimates (same model as the C engine) ---------- */
+  const PDF_R6_GUESSES_PER_SEC = 1e6;   /* 8-GPU rig vs AES-256 R=6 (Algorithm 2.B) */
+  function vaultGuessesPerSec(memKib, tCost) {
+    /* Argon2id is memory-bandwidth bound: ~5,000 guesses/s on 8 GPUs at 64 MiB x 4 passes,
+       scaling inversely with memory x passes */
+    return 5000 * (65536 * 4) / Math.max(1, memKib * tCost);
+  }
+  function formatCrackTime(bits, gps) {
+    const log10Sec = (bits - 1) * 0.3010299956639812 - Math.log10(gps);
+    if (bits <= 0 || log10Sec < 0) return '< 1 second (Instant)';
+    const s = Math.pow(10, log10Sec);
+    if (log10Sec < 1.778) return '~' + Math.round(s) + ' seconds';
+    if (log10Sec < 3.556) return '~' + Math.round(s / 60) + ' minutes';
+    if (log10Sec < 4.936) return '~' + (s / 3600).toFixed(1) + ' hours';
+    if (log10Sec < 7.499) return '~' + Math.round(s / 86400) + ' days';
+    const log10Years = log10Sec - 7.499094;
+    if (log10Years < 6) return '~' + Math.round(Math.pow(10, log10Years)).toLocaleString('en-US') + ' years';
+    if (log10Years < 9) return '~' + Math.pow(10, log10Years - 6).toFixed(1) + ' million years';
+    if (log10Years < 12) return '~' + Math.pow(10, log10Years - 9).toFixed(1) + ' billion yrs';
+    return '~10^' + Math.floor(log10Years) + ' yrs';
+  }
+
+  function triggerDownloadBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -72,7 +187,7 @@
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
   function stripExt(name) {
@@ -212,31 +327,50 @@
     if (state.protectKf || state.inspectKf || state.decryptKf) return true;
     if ($('pwInput').value || $('pwConfirm').value || $('ownerPwInput').value) return true;
     if ($('inspectPw').value || $('decryptPw').value) return true;
+    for (const probe of state.sensitiveProbes) {
+      try { if (probe()) return true; } catch (_) {}
+    }
     return false;
   }
 
-  function resetIdleTimer() {
-    if (state.idleTimer) clearTimeout(state.idleTimer);
-    state.idleTimer = setTimeout(() => {
-      if (!state.busy && hasSensitiveDataInMemory()) {
-        wipeAllRam('Session wiped after 5 minutes of inactivity.');
-      }
-    }, IDLE_WIPE_MS);
+  /* ---------- Idle auto-wipe: 60 s visible warning, any activity cancels ---------- */
+  const IDLE_WARN_MS = 60 * 1000;
+
+  function noteActivity() {
+    state.lastActivity = Date.now();
+    if (!$('idleBanner').classList.contains('hidden')) $('idleBanner').classList.add('hidden');
   }
 
-  ['pointerdown', 'keydown'].forEach((evt) => {
-    window.addEventListener(evt, resetIdleTimer, { passive: true });
+  ['pointerdown', 'keydown', 'wheel', 'touchstart', 'input'].forEach((evt) => {
+    window.addEventListener(evt, noteActivity, { passive: true, capture: true });
   });
+  window.addEventListener('pointermove', () => {
+    if (Date.now() - state.lastActivity > 5000) noteActivity();
+  }, { passive: true });
+  $('btnIdleStay').addEventListener('click', noteActivity);
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      resetIdleTimer();
+  function idleTick() {
+    if (state.busy) { state.lastActivity = Date.now(); return; }
+    const idle = Date.now() - state.lastActivity;
+    if (idle < IDLE_WIPE_MS - IDLE_WARN_MS || !hasSensitiveDataInMemory()) {
+      $('idleBanner').classList.add('hidden');
+      return;
     }
-  });
+    if (idle >= IDLE_WIPE_MS) {
+      $('idleBanner').classList.add('hidden');
+      state.lastActivity = Date.now();
+      wipeAllRam('Session wiped after 5 minutes of inactivity.');
+      return;
+    }
+    const secs = Math.ceil((IDLE_WIPE_MS - idle) / 1000);
+    $('idleBannerText').textContent = 'Inactive — files, passwords and unsaved edits will be wiped in ' + secs + ' s.';
+    $('idleBanner').classList.remove('hidden');
+  }
+  state.idleTick = setInterval(idleTick, 1000);
 
   /* ---------- WASM RPC (Worker with direct fallback + SHA-256 verification) ---------- */
 
-  function rpc(cmd, payload) {
+  function rawRpc(cmd, payload) {
     if (state.worker) {
       return new Promise((resolve, reject) => {
         const id = state.nextRpcId++;
@@ -245,9 +379,30 @@
       });
     }
     if (state.directEngine) {
-      return Promise.resolve().then(() => runDirect(cmd, payload || {}));
+      return Promise.resolve().then(() => {
+        try {
+          return runDirect(cmd, payload || {});
+        } catch (err) {
+          /* A WebAssembly trap can leave the instance's heap inconsistent: rebuild it */
+          if (err instanceof WebAssembly.RuntimeError) state.needsRespawn = true;
+          throw err;
+        } finally {
+          if (state.directEngine && state.directEngine.memoryBytes() > RESPAWN_AFTER_BYTES) state.needsRespawn = true;
+        }
+      });
     }
     return Promise.reject(new Error('WASM engine is not initialized yet.'));
+  }
+
+  async function rpc(cmd, payload) {
+    if (state.readyPromise) await state.readyPromise;
+    /* Restart the engine between jobs (never mid-operation) after a crash or a big memory spike:
+       WebAssembly memory never shrinks, and a trapped instance must not be reused. */
+    if (state.needsRespawn && state.pending.size === 0) {
+      state.needsRespawn = false;
+      await initEngine();
+    }
+    return rawRpc(cmd, payload);
   }
 
   function runDirect(cmd, msg) {
@@ -296,6 +451,17 @@
   }
 
   async function initEngine() {
+    let markReady = null;
+    state.readyPromise = new Promise((resolve) => { markReady = resolve; });
+    try {
+      await initEngineInner();
+    } finally {
+      state.readyPromise = null;
+      markReady();
+    }
+  }
+
+  async function initEngineInner() {
     const statusEl = $('engineStatusText');
     statusEl.className = 'status-label';
     statusEl.textContent = 'Verifying WASM…';
@@ -305,6 +471,7 @@
       state.worker = null;
     }
     state.directEngine = null;
+    for (const [, p] of state.pending) p.reject(new Error('Engine restarted — please retry.'));
     state.pending.clear();
     state.ready = false;
 
@@ -328,6 +495,7 @@
       if (worker) {
         worker.onmessage = (ev) => {
           const msg = ev.data || {};
+          if (msg.fatal || (msg.mem && msg.mem > RESPAWN_AFTER_BYTES)) state.needsRespawn = true;
           const p = state.pending.get(msg.id);
           if (!p) return;
           state.pending.delete(msg.id);
@@ -339,7 +507,7 @@
           state.pending.clear();
         };
         state.worker = worker;
-        const initRes = await rpc('init', embeddedWasm ? { wasmBytes: embeddedWasm.slice().buffer } : {});
+        const initRes = await rawRpc('init', embeddedWasm ? { wasmBytes: embeddedWasm.slice().buffer } : {});
         presets = initRes.presets;
         wasmSha256 = initRes.wasmSha256 || '';
       }
@@ -388,7 +556,6 @@
       'pdfvault.wasm SHA-256 (verified before load): ' + wasmSha256 + '\n' +
       'Transport: zero uploads, no storage/cookies, strict CSP.';
     updateProtectButton();
-    resetIdleTimer();
   }
 
   $('btnShowIntegrity').addEventListener('click', () => {
@@ -399,7 +566,12 @@
 
   async function wipeAllRam(reasonMsg) {
     clearClipboardTimers();
-    try { await writeClipboardText(''); } catch (_) {}
+    if (state.clipHoldsSecret) {
+      /* Only clear a password we copied — never clobber the user's own clipboard content */
+      try { await writeClipboardText(''); } catch (_) {}
+      state.clipHoldsSecret = false;
+    }
+    state.genPwUnsaved = false;
 
     for (const it of state.queue) {
       zeroU8(it.bytes);
@@ -849,6 +1021,7 @@
 
   function setPwVisibility(show) {
     state.pwVisible = !!show;
+    if (state.pwVisible && $('pwInput').value) state.genPwUnsaved = false; /* user has seen it */
     const t = state.pwVisible ? 'text' : 'password';
     $('pwInput').type = t;
     $('pwConfirm').type = t;
@@ -886,7 +1059,10 @@
 
     lbl.textContent = a.label;
     bitsEl.textContent = '~' + a.effective_bits + ' bits · ' + a.byte_len + ' B';
-    timesEl.textContent = 'PDF R=6: ' + a.crack_time_pdf + '  ·  Vault: ' + a.crack_time_vault;
+    const cost = getVaultCost();
+    timesEl.textContent = 'PDF R=6: ' + formatCrackTime(a.effective_bits, PDF_R6_GUESSES_PER_SEC) +
+      '  ·  Vault (' + Math.round(cost.memKib / 1024) + ' MiB): ' +
+      formatCrackTime(a.effective_bits, vaultGuessesPerSec(cost.memKib, cost.tCost));
 
     if (a.warnings) {
       warnEl.textContent = a.warnings;
@@ -912,7 +1088,10 @@
     } catch (_) {}
   }
 
-  $('pwInput').addEventListener('input', refreshPasswordStrength);
+  $('pwInput').addEventListener('input', () => {
+    state.genPwUnsaved = false; /* typed by the user: they know it */
+    refreshPasswordStrength();
+  });
 
   $('btnGenerate').addEventListener('click', async () => {
     if (!state.ready) return;
@@ -922,7 +1101,10 @@
       $('pwInput').value = res.password;
       $('pwConfirm').value = res.password;
       renderAnalysis(res.analysis);
-      setStatus($('protectStatus'), 'info', 'Generated password (hidden by default). Use Copy (30s) or Show.');
+      state.genPwUnsaved = !state.pwVisible;
+      setStatus($('protectStatus'), 'info', state.pwVisible
+        ? 'Generated password shown above — store it in your password manager before protecting.'
+        : 'Generated password (hidden). Copy it into your password manager — you will need it to open the file.');
     } catch (err) {
       setStatus($('protectStatus'), 'err', err.message);
     }
@@ -963,6 +1145,8 @@
       setStatus($('protectStatus'), 'err', 'Clipboard blocked. Toggle Show to copy manually.');
       return;
     }
+    state.genPwUnsaved = false;
+    state.clipHoldsSecret = true;
 
     clearClipboardTimers();
     const btn = $('btnCopyPw');
@@ -976,18 +1160,23 @@
       clearClipboardTimers();
       btn.textContent = 'Copy (30s)';
       try { await writeClipboardText(''); } catch (_) {}
+      state.clipHoldsSecret = false;
     }, 30000);
   });
 
   /* ---------- Protect & Combine Execution ---------- */
 
   $('optVaultMode').addEventListener('change', syncOutputNameExtension);
-  $('vaultCostSelect').addEventListener('change', updateProtectButton);
+  $('vaultCostSelect').addEventListener('change', () => {
+    updateProtectButton();
+    if (state.lastAnalysis) renderAnalysis(state.lastAnalysis);
+  });
   document.querySelectorAll('input[name="outMode"]').forEach((r) => {
     r.addEventListener('change', updateProtectButton);
   });
 
   function wipeProtectSecrets() {
+    state.genPwUnsaved = false;
     $('pwInput').value = '';
     $('pwConfirm').value = '';
     $('ownerPwInput').value = '';
@@ -1021,6 +1210,13 @@
       setStatus($('protectStatus'), 'err', 'Passwords do not match.');
       return;
     }
+    if (state.genPwUnsaved && pw) {
+      /* Generated + hidden + never copied: protecting now would lock the file forever */
+      setStatus($('protectStatus'), 'err',
+        'Copy (or Show) the generated password first and save it somewhere safe — without it this file can never be opened again.');
+      $('btnCopyPw').focus();
+      return;
+    }
 
     if (pw && !hasKf) {
       const analysis = await rpc('analyze', { password: pw });
@@ -1028,6 +1224,19 @@
       if (aiGate && analysis.effective_bits < 100) {
         setStatus($('protectStatus'), 'err',
           'Password is ~' + analysis.effective_bits + ' bits (below 100-bit minimum). Generate a stronger password, attach a keyfile, or uncheck the minimum.');
+        return;
+      }
+    }
+
+    /* The owner password unlocks the same AES key as the open password, so it must be just as
+       strong. With a keyfile the engine binds it to the keyfile too. */
+    const ownerPw = vaultMode ? '' : $('ownerPwInput').value;
+    if (ownerPw && !hasKf && aiGate) {
+      const oa = await rpc('analyze', { password: ownerPw });
+      if (oa.effective_bits < 100) {
+        setStatus($('protectStatus'), 'err',
+          'Owner password is only ~' + oa.effective_bits + ' bits, and it also opens the PDF with full access. ' +
+          'Leave it blank (a random 256-bit key is used) or make it as strong as the open password.');
         return;
       }
     }
@@ -1041,7 +1250,7 @@
 
     const opts = {
       userPassword: pw,
-      ownerPassword: $('ownerPwInput').value || '',
+      ownerPassword: ownerPw || '',
       keyfileBytes: hasKf ? state.protectKf.bytes : null,
       stripMetadata: $('optStripMeta').checked,
       sanitizeActive: $('optSanitize').checked,
@@ -1074,7 +1283,8 @@
       if (batch) {
         let totalPages = 0;
         let sanitized = 0;
-        let saved = 0;
+        const outputs = [];
+        const usedNames = new Set();
         for (let i = 0; i < state.queue.length; i++) {
           const it = state.queue[i];
           setStatus($('protectStatus'), 'info', 'Processing ' + (i + 1) + '/' + state.queue.length + ': ' + it.name + '…');
@@ -1087,16 +1297,24 @@
             }],
             opts
           });
-          const outName = makeBatchFilename(it.name, vaultMode);
-          triggerDownload(new Uint8Array(res.bytes), outName);
+          outputs.push({ name: uniqueName(makeBatchFilename(it.name, vaultMode), usedNames), bytes: new Uint8Array(res.bytes) });
           totalPages += res.info.total_pages;
           sanitized += res.info.sanitized_items || 0;
-          saved++;
         }
+        /* One download: browsers (especially iOS) block or drop bursts of automatic downloads */
+        let savedAs;
+        if (outputs.length === 1) {
+          triggerDownload(outputs[0].bytes, outputs[0].name);
+          savedAs = outputs[0].name;
+        } else {
+          savedAs = vaultMode ? 'protected_files_vault.zip' : 'protected_files.zip';
+          triggerDownloadBlob(buildZip(outputs), savedAs);
+        }
+        for (const o of outputs) zeroU8(o.bytes);
         setStatus($('protectStatus'), 'ok',
-          'Saved ' + saved + ' file(s) · ' + totalPages + ' pages' +
+          'Saved ' + savedAs + ' (' + outputs.length + ' file' + (outputs.length === 1 ? '' : 's') + ' · ' + totalPages + ' pages' +
           (sanitized > 0 ? ' · ' + sanitized + ' metadata/active entries stripped' : '') +
-          (hasKf ? ' · 2FA keyfile' : '') + '.');
+          (hasKf ? ' · 2FA keyfile' : '') + ').');
       } else {
         const res = await rpc('combine', {
           inputs: state.queue.map((it) => ({
@@ -1328,7 +1546,7 @@
   /* Wipe in-memory secrets when closing/navigating away */
   window.addEventListener('pagehide', () => {
     clearClipboardTimers();
-    if (state.idleTimer) clearTimeout(state.idleTimer);
+    if (state.idleTick) clearInterval(state.idleTick);
     for (const it of state.queue) zeroU8(it.bytes);
     if (state.inspectFile) zeroU8(state.inspectFile.bytes);
     if (state.decryptFile) zeroU8(state.decryptFile.bytes);
@@ -1346,6 +1564,11 @@
     }
   });
 
+  /* Restored from the back/forward cache after pagehide zeroed everything: start clean */
+  window.addEventListener('pageshow', (ev) => {
+    if (ev.persisted) location.reload();
+  });
+
   window.PDFVaultApp = Object.freeze({
     rpc,
     isReady: () => state.ready,
@@ -1353,6 +1576,8 @@
     bindDropzone,
     setStatus,
     triggerDownload,
+    triggerDownloadBlob,
+    registerSensitiveProbe: (fn) => { if (typeof fn === 'function') state.sensitiveProbes.push(fn); },
     stripExt,
     formatBytes,
     zeroU8,

@@ -270,7 +270,9 @@ static bool looks_like_word_passphrase(const char *pw, size_t n, int *out_words,
             }
         }
     }
-    if (words >= 4 && non_word_segments <= 2) {
+    /* 2+ dictionary words already make a passphrase: score them per word (~11 bits each),
+       not per character ("tiger-apple-violin" is ~33 bits, not ~75) */
+    if (words >= 2 && non_word_segments <= 2) {
         *out_words = words;
         *out_extra_bits = (int)llround((double)extra_digits * 3.32 + (double)extra_syms * 3.6);
         return true;
@@ -418,7 +420,9 @@ void pv_analyze_password(const char *pw, pv_pw_analysis *out) {
     out->effective_bits = bits;
 
     format_crack_time(bits, 1000000.0, out->crack_time_pdf, sizeof(out->crack_time_pdf));
-    format_crack_time(bits, 20.0, out->crack_time_vault, sizeof(out->crack_time_vault));
+    /* Argon2id 64 MiB x 4 passes is memory-bandwidth bound: ~768 MiB of traffic per guess, so a
+       high-end GPU manages on the order of 500-1000 guesses/s. 8 GPUs ~= 5,000 guesses/s. */
+    format_crack_time(bits, 5000.0, out->crack_time_vault, sizeof(out->crack_time_vault));
 
     if (bits >= 240) { out->score = 5; strcpy(out->label, "Maximum (256-bit)"); }
     else if (bits >= 115) { out->score = 5; strcpy(out->label, "Strong"); }

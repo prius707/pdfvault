@@ -176,6 +176,10 @@
     rawFileBytes: null,     /* original uploaded bytes (may be encrypted/.pdfvault) */
     workingPdfBytes: null,  /* unlocked PDF bytes ready for rendering & stamping */
     fileName: '',
+    /* Protection of the opened file, re-applied on Save so a signed copy never silently
+       loses its password: { password, isVault, pValue, memKib, tCost, algorithm } or null */
+    source: null,
+    pendingReport: null,    /* inspect report of an encrypted file awaiting its password */
     pdfDoc: null,           /* PDF.js document proxy (null if offline fallback) */
     pageBoxes: [],          /* [{w, h, rot}, ...] from WASM */
     pageIndex: 0,
@@ -206,9 +210,15 @@
     /* In single-file offline PDFVault.html (connect-src 'none'), skip vendor import cleanly */
     if (typeof window.__PDFVAULT_WASM_B64__ === 'string') return null;
     try {
+      /* pdf.js 6.x calls Math.sumPrecise (ES2025); older Safari/Chrome lack it. pdf.js only sums
+         integer byte sizes with it, so a plain sum is exact. The worker gets the same polyfill
+         through ./vendor/pdf.worker.shim.mjs. */
+      if (typeof Math.sumPrecise !== 'function') {
+        Math.sumPrecise = function (items) { let s = 0; for (const v of items) s += v; return s; };
+      }
       const mod = await import('./vendor/pdf.min.mjs');
       if (mod && mod.GlobalWorkerOptions) {
-        mod.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.mjs';
+        mod.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.shim.mjs';
       }
       st.pdfjs = mod;
       return mod;
@@ -304,8 +314,30 @@
     $('signWorkspace').classList.remove('hidden');
     $('signFileSub').textContent = fileName + ' (' + boxes.length + ' page' + (boxes.length === 1 ? '' : 's') + ', ' + App.formatBytes(pdfBytes.length) + ')';
     App.setStatus($('signStatus'), '', '');
+    syncSaveLabel();
+    syncRedactAvailability();
     syncPropsPanel();
     await renderCurrentPage();
+  }
+
+  function syncSaveLabel() {
+    const btn = $('btnSignSave');
+    if (st.source) {
+      btn.textContent = st.source.isVault ? 'Save (.pdfvault)' : 'Save (password-protected)';
+      btn.title = 'Keeps the same password as the file you opened';
+    } else {
+      btn.textContent = 'Save PDF';
+      btn.title = '';
+    }
+  }
+
+  /* Secure redaction needs a real page render (pdf.js), unavailable in the offline single file */
+  function syncRedactAvailability() {
+    const b = $('btnToolRedact');
+    b.disabled = !st.pdfDoc;
+    b.title = st.pdfDoc
+      ? 'Permanently removes everything under the box (the page is converted to an image)'
+      : 'Redaction needs page rendering — open the hosted app (pdf.prius.observer) to redact';
   }
 
   async function openSignFile(file) {
@@ -315,6 +347,8 @@
       return;
     }
     App.setStatus($('signStatus'), 'info', 'Loading ' + file.name + ' locally…');
+    st.source = null;
+    st.pendingReport = null;
     try {
       if (App.isImageFile && App.isImageFile(file)) {
         const conv = await App.imageFileToPdfBytes(file);
@@ -328,6 +362,7 @@
       st.fileName = file.name;
       const rep = await App.rpc('inspect', { bytes, testPassword: '' });
       if (rep.encrypted || rep.is_vault) {
+        st.pendingReport = rep;
         $('signWorkspace').classList.add('hidden');
         $('signUnlockBar').classList.remove('hidden');
         $('signUnlockPw').value = '';
@@ -351,7 +386,27 @@
     App.setStatus($('signStatus'), 'info', 'Unlocking locally in WebAssembly…');
     try {
       const res = await App.rpc('decrypt', { bytes: st.rawFileBytes, password: pw });
-      await loadUnlockedPdf(new Uint8Array(res.bytes), App.stripExt(st.fileName) + '.pdf');
+      const rep = st.pendingReport || {};
+      /* Record the protection before the workspace appears, so Save can never run without it */
+      st.source = {
+        password: pw,
+        isVault: !!rep.is_vault,
+        pValue: typeof rep.p_value === 'number' && rep.p_value !== 0 ? rep.p_value : null,
+        memKib: rep.mem_kib || 65536,
+        tCost: rep.t_cost || 4,
+        algorithm: rep.algorithm || '',
+        origName: st.fileName
+      };
+      try {
+        await loadUnlockedPdf(new Uint8Array(res.bytes), App.stripExt(st.fileName) + '.pdf');
+      } catch (loadErr) {
+        st.source = null;
+        syncSaveLabel();
+        throw loadErr;
+      }
+      st.pendingReport = null;
+      App.setStatus($('signStatus'), 'info', 'Unlocked. Saving keeps it protected with the same password' +
+        (st.source.isVault ? ' (re-wrapped in its Argon2id vault).' : ' (AES-256).'));
     } catch (err) {
       App.setStatus($('signStatus'), 'err', err.message || 'Incorrect password.');
     }
@@ -431,6 +486,15 @@
           ctx.strokeStyle = 'rgba(148, 163, 184, 0.7)';
           ctx.lineWidth = Math.max(1, s * 0.75);
           ctx.setLineDash([4 * s, 3 * s]);
+          ctx.strokeRect(rx, ry, rw, rh);
+        }
+      } else if (a.kind === 'redact') {
+        ctx.fillStyle = rgbHex(a.rgb);
+        ctx.fillRect(rx, ry, rw, rh);
+        if (a.id !== st.selectedId) {
+          ctx.strokeStyle = 'rgba(220, 38, 38, 0.85)';
+          ctx.lineWidth = Math.max(1, s * 0.9);
+          ctx.setLineDash([3 * s, 2 * s]);
           ctx.strokeRect(rx, ry, rw, rh);
         }
       } else if (a.kind === 'check') {
@@ -613,9 +677,9 @@
         ann.fontSize = Math.max(6, Math.min(96, Math.round(st.drag.origFs * scale)));
         measureTextAnn(ann);
         $('propFontSize').value = String(ann.fontSize);
-      } else if (ann.kind === 'rect') {
-        ann.w = Math.max(14, Math.min(box.w - ann.x, st.drag.origW + dx));
-        ann.h = Math.max(10, Math.min(box.h - ann.y, st.drag.origH + dy));
+      } else if (ann.kind === 'rect' || ann.kind === 'redact') {
+        ann.w = Math.max(6, Math.min(box.w - ann.x, st.drag.origW + dx));
+        ann.h = Math.max(4, Math.min(box.h - ann.y, st.drag.origH + dy));
       } else {
         /* Keep aspect ratio for signatures, images, checkmarks, crosses */
         const aspect = st.drag.origW / Math.max(1, st.drag.origH);
@@ -859,6 +923,15 @@
 
   $('btnToolWhiteout').addEventListener('click', () => {
     placeAnnotation({ kind: 'rect', w: 140, h: 22, rgb: 0xffffff });
+    App.setStatus($('signStatus'), 'info',
+      'Cover box hides text visually only — the text underneath stays in the PDF and can still be copied. Use Redact to remove it permanently.');
+  });
+
+  $('btnToolRedact').addEventListener('click', () => {
+    if (!st.pdfDoc) return;
+    placeAnnotation({ kind: 'redact', w: 140, h: 22, rgb: 0x000000 });
+    App.setStatus($('signStatus'), 'info',
+      'Redact: everything under the box is permanently removed on save. Pages with redactions are converted to images (their text is no longer selectable) and form fields are flattened.');
   });
 
   $('btnSignUndo').addEventListener('click', () => {
@@ -1303,9 +1376,173 @@
 
   /* ---------- Save Signed PDF / Send to Protect Tab ---------- */
 
+  /* Characters the base-14 fonts can draw (WinAnsiEncoding); anything else is stamped as an image */
+  const WINANSI_EXTRA = new Set([
+    0x20AC, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x017D,
+    0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x017E, 0x0178
+  ]);
+  function winAnsiEncodable(text) {
+    for (const ch of String(text || '')) {
+      const cp = ch.codePointAt(0);
+      if (cp === 9 || cp === 10 || cp === 13) continue;
+      if ((cp >= 0x20 && cp <= 0x7e) || (cp >= 0xa0 && cp <= 0xff) || WINANSI_EXTRA.has(cp)) continue;
+      return false;
+    }
+    return true;
+  }
+
+  async function canvasToRgbAlpha(canvas) {
+    const w = canvas.width;
+    const h = canvas.height;
+    const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+    const rgb = new Uint8Array(w * h * 3);
+    const alpha = new Uint8Array(w * h);
+    for (let i = 0, p = 0, q = 0; i < d.length; i += 4) {
+      rgb[p++] = d[i];
+      rgb[p++] = d[i + 1];
+      rgb[p++] = d[i + 2];
+      alpha[q++] = d[i + 3];
+    }
+    const rgbZ = await deflateZlib(rgb);
+    const alphaZ = await deflateZlib(alpha);
+    const both = rgbZ.compressed && alphaZ.compressed;
+    return { imgW: w, imgH: h, rgbData: both ? rgbZ.data : rgb, alphaData: both ? alphaZ.data : alpha, flateCompressed: both };
+  }
+
+  /* Same layout as the overlay preview and the C text stamper, rendered at ~288 dpi */
+  async function textAnnToImageEdit(a) {
+    const SCALE = 4;
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.min(8192, Math.ceil(a.w * SCALE)));
+    c.height = Math.max(1, Math.min(8192, Math.ceil(a.h * SCALE)));
+    const ctx = c.getContext('2d');
+    if (a.hasBg) {
+      ctx.fillStyle = rgbHex(a.bgRgb || 0xffffff);
+      ctx.fillRect(0, 0, c.width, c.height);
+    }
+    const fs = (Number(a.fontSize) || 13) * SCALE;
+    ctx.fillStyle = rgbHex(a.rgb);
+    ctx.font = cssFontForId(a.fontId, fs);
+    ctx.textBaseline = 'alphabetic';
+    const lines = String(a.text || '').split('\n');
+    for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], 0, fs * 0.85 + i * fs * 1.25);
+    const img = await canvasToRgbAlpha(c);
+    c.width = 0;
+    c.height = 0;
+    return Object.assign({ kind: 'image', pageIndex: a.pageIndex, x: a.x, y: a.y, w: a.w, h: a.h }, img);
+  }
+
+  /* Secure redaction: render the page, burn the boxes into the pixels, replace the page */
+  async function redactedPageEdit(pageIndex, boxes) {
+    if (!st.pdfDoc) throw new Error('Redaction needs page rendering (hosted app).');
+    const page = await st.pdfDoc.getPage(pageIndex + 1);
+    const pb = st.pageBoxes[pageIndex] || { w: 612, h: 792 };
+    const base = page.getViewport({ scale: 1 });
+    const scale = Math.min(200 / 72,
+      Math.sqrt(16e6 / Math.max(1, base.width * base.height)),
+      8192 / Math.max(base.width, base.height));
+    const vp = page.getViewport({ scale });
+    const c = document.createElement('canvas');
+    const cw = Math.max(1, Math.floor(vp.width));
+    const ch = Math.max(1, Math.floor(vp.height));
+    c.width = cw;
+    c.height = ch;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, cw, ch);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    const sx = cw / pb.w;
+    const sy = ch / pb.h;
+    for (const a of boxes) {
+      ctx.fillStyle = rgbHex(a.rgb);
+      ctx.fillRect(Math.floor(a.x * sx) - 1, Math.floor(a.y * sy) - 1, Math.ceil(a.w * sx) + 2, Math.ceil(a.h * sy) + 2);
+    }
+    const d = ctx.getImageData(0, 0, cw, ch).data;
+    const rgb = new Uint8Array(cw * ch * 3);
+    for (let i = 0, p = 0; i < d.length; i += 4) {
+      rgb[p++] = d[i];
+      rgb[p++] = d[i + 1];
+      rgb[p++] = d[i + 2];
+    }
+    ctx.clearRect(0, 0, cw, ch);
+    c.width = 0;
+    c.height = 0;
+    const z = await deflateZlib(rgb);
+    if (z.compressed) App.zeroU8(rgb);
+    return { kind: 'flatten', pageIndex, imgW: cw, imgH: ch, rgbData: z.data, flateCompressed: z.compressed };
+  }
+
   async function buildSignedPdf() {
     if (!st.workingPdfBytes) throw new Error('Open a PDF first.');
-    const edits = st.annotations.map((a) => {
+    const notes = [];
+    const redactPages = new Map();
+    for (const a of st.annotations) {
+      if (a.kind !== 'redact') continue;
+      if (!redactPages.has(a.pageIndex)) redactPages.set(a.pageIndex, []);
+      redactPages.get(a.pageIndex).push(a);
+    }
+    const edits = [];
+    for (const [pageIndex, boxes] of redactPages) {
+      App.setStatus($('signStatus'), 'info', 'Redacting page ' + (pageIndex + 1) + ' (rendering locally)…');
+      edits.push(await redactedPageEdit(pageIndex, boxes));
+    }
+    if (redactPages.size) notes.push(redactPages.size + ' page' + (redactPages.size === 1 ? '' : 's') + ' redacted (converted to image)');
+    let imageText = 0;
+    for (const a of st.annotations) {
+      if (a.kind === 'redact') continue;
+      if (a.kind === 'text' && !winAnsiEncodable(a.text)) {
+        edits.push(await textAnnToImageEdit(a));
+        imageText++;
+        continue;
+      }
+      edits.push(annToEdit(a));
+    }
+    if (imageText) notes.push(imageText + ' text item' + (imageText === 1 ? '' : 's') + ' with non-Western characters stamped as image');
+
+    const res = await App.rpc('applyEdits', {
+      bytes: st.workingPdfBytes,
+      unlockPassword: '',
+      edits
+    });
+    return { info: res.info, bytes: new Uint8Array(res.bytes), notes };
+  }
+
+  /* Re-apply the opened file's protection so a signed copy never silently loses its password */
+  function permsFromP(p) {
+    if (p == null) {
+      return { allowPrintHigh: true, allowPrintLow: true, allowCopy: true, allowModify: true,
+        allowAnnotate: true, allowForms: true, allowAssemble: true, allowAccess: true };
+    }
+    const u = p >>> 0;
+    const bit = (n) => (u & (1 << (n - 1))) !== 0; /* PDF permission bits are 1-based */
+    return { allowPrintHigh: bit(3) && bit(12), allowPrintLow: bit(3), allowModify: bit(4), allowCopy: bit(5),
+      allowAnnotate: bit(6), allowForms: bit(9), allowAccess: bit(10), allowAssemble: bit(11) };
+  }
+
+  async function protectLikeSource(bytes) {
+    const s = st.source;
+    const res = await App.rpc('combine', {
+      inputs: [{ bytes, name: App.stripExt(st.fileName) + '.pdf', pages: '' }],
+      opts: {
+        userPassword: s.password,
+        ownerPassword: '',
+        keyfileBytes: null,
+        stripMetadata: false,
+        sanitizeActive: false,
+        addBookmarks: false,
+        deduplicateStreams: false,
+        allowUnencrypted: false,
+        vaultMode: s.isVault,
+        vaultMemKib: s.memKib,
+        vaultTCost: s.tCost,
+        perms: permsFromP(s.pValue)
+      }
+    });
+    return new Uint8Array(res.bytes);
+  }
+
+  function annToEdit(a) {
+    {
       if (a.kind === 'text') {
         return {
           kind: 'text',
@@ -1348,14 +1585,7 @@
         strokeWidth: a.strokeWidth || 2.2,
         rgb: a.rgb
       };
-    });
-
-    const res = await App.rpc('applyEdits', {
-      bytes: st.workingPdfBytes,
-      unlockPassword: '',
-      edits
-    });
-    return { info: res.info, bytes: new Uint8Array(res.bytes) };
+    }
   }
 
   $('btnSignSave').addEventListener('click', async () => {
@@ -1365,11 +1595,23 @@
     $('btnSignToProtect').disabled = true;
     App.setStatus($('signStatus'), 'info', 'Stamping ' + st.annotations.length + ' edit(s) natively in WebAssembly…');
     try {
-      const { info, bytes } = await buildSignedPdf();
-      const outName = App.stripExt(st.fileName) + '_signed.pdf';
-      App.triggerDownload(bytes, outName);
+      const { info, bytes, notes } = await buildSignedPdf();
+      let outBytes = bytes;
+      let outName = App.stripExt(st.fileName) + '_signed.pdf';
+      let protection = 'not password-protected';
+      if (st.source) {
+        App.setStatus($('signStatus'), 'info', st.source.isVault
+          ? 'Re-wrapping in its Argon2id vault with the same password…'
+          : 'Re-encrypting with the same password (AES-256)…');
+        outBytes = await protectLikeSource(bytes);
+        App.zeroU8(bytes);
+        if (st.source.isVault) outName = App.stripExt(st.fileName) + '_signed.pdfvault';
+        protection = st.source.isVault ? 'still in its .pdfvault, same password' : 'still protected with the same password';
+      }
+      App.triggerDownload(outBytes, outName);
       App.setStatus($('signStatus'), 'ok',
-        'Saved ' + outName + ' (' + info.total_pages + ' pages, ' + info.applied_edits + ' edit(s), ' + App.formatBytes(info.out_len) + ').');
+        'Saved ' + outName + ' (' + info.total_pages + ' pages, ' + info.applied_edits + ' edit(s), ' +
+        App.formatBytes(outBytes.length) + ' · ' + protection + (notes.length ? ' · ' + notes.join(' · ') : '') + ').');
     } catch (err) {
       App.setStatus($('signStatus'), 'err', err.message || 'Failed to save signed PDF.');
     } finally {
@@ -1408,12 +1650,21 @@
     unlockAndLoadSignFile();
   });
 
+  if (typeof App.registerSensitiveProbe === 'function') {
+    /* Lets the idle auto-wipe see open documents, edits and session signatures in this tab */
+    App.registerSensitiveProbe(() => !!st.workingPdfBytes || !!st.rawFileBytes ||
+      st.annotations.length > 0 || st.savedSigs.length > 0 || !!st.source);
+  }
+
   if (typeof App.registerWipeHook === 'function') {
     App.registerWipeHook(() => {
       if (st.rawFileBytes) App.zeroU8(st.rawFileBytes);
       if (st.workingPdfBytes) App.zeroU8(st.workingPdfBytes);
       st.rawFileBytes = null;
       st.workingPdfBytes = null;
+      st.source = null;
+      st.pendingReport = null;
+      syncSaveLabel();
       st.fileName = '';
       if (st.pdfDoc) {
         try { st.pdfDoc.destroy(); } catch (_) {}

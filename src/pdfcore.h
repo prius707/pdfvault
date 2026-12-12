@@ -54,6 +54,7 @@ typedef struct {
     int key_bits;
     bool encrypt_metadata;
     char permissions[128];
+    int32_t P;            /* raw /P permission bits (0 when unencrypted) */
     char algorithm[96];
     char rating[24];
     char password_status[64];
@@ -95,7 +96,11 @@ typedef enum {
     PV_EDIT_IMAGE,
     PV_EDIT_RECT,
     PV_EDIT_CHECK,
-    PV_EDIT_CROSS
+    PV_EDIT_CROSS,
+    /* Secure redaction: the page is REPLACED by a rendered RGB image (img_w x img_h, rgb_data)
+       that already has the redaction boxes burned in. The original page content, annotations,
+       thumbnail and (document-wide) form fields / structure tree are removed from the output. */
+    PV_EDIT_FLATTEN
 } pv_edit_kind;
 
 typedef struct {

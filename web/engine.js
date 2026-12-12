@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
 
-  const EXPECTED_WASM_SHA256 = 'f0f58bda669a90b917c8c37b49bc5efaa209e8c81e370bc53762d099aa79bb28';
+  const EXPECTED_WASM_SHA256 = 'bd2374debc201d3d3e3c3e8eb68f097580bedf2ae3b391ff2fdb4b43dc0dfc7f';
   const te = new TextEncoder();
   const td = new TextDecoder('utf-8');
 
@@ -182,6 +182,11 @@
 
       getWasmSha256() {
         return verifiedSha256;
+      },
+
+      /* WASM linear memory never shrinks: the app respawns the worker after large jobs */
+      memoryBytes() {
+        return ex && ex.memory ? ex.memory.buffer.byteLength : 0;
       },
 
       getPresets() {
@@ -387,6 +392,19 @@
               } finally {
                 ex.pv_secure_free(rb.ptr, rb.len);
                 if (ab) ex.pv_secure_free(ab.ptr, ab.len);
+              }
+            } else if (ed.kind === 'flatten') {
+              /* Secure redaction: whole page replaced by a rendered image with boxes burned in */
+              const fb2 = allocBytes(ed.rgbData);
+              try {
+                ok = ex.pv_edits_add_flatten(
+                  ed.pageIndex | 0,
+                  ed.imgW | 0, ed.imgH | 0,
+                  fb2.ptr, fb2.len,
+                  ed.flateCompressed ? 1 : 0
+                );
+              } finally {
+                ex.pv_secure_free(fb2.ptr, fb2.len);
               }
             } else if (ed.kind === 'rect' || ed.kind === 'check' || ed.kind === 'cross') {
               const knum = ed.kind === 'rect' ? 3 : (ed.kind === 'check' ? 4 : 5);

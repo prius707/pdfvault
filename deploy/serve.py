@@ -32,6 +32,8 @@ ALLOWED_FILES = {
     "/pdfvault.wasm": ("pdfvault.wasm", "application/wasm"),
     "/vendor/pdf.min.mjs": ("vendor/pdf.min.mjs", "application/javascript; charset=utf-8"),
     "/vendor/pdf.worker.min.mjs": ("vendor/pdf.worker.min.mjs", "application/javascript; charset=utf-8"),
+    "/vendor/pdf.worker.shim.mjs": ("vendor/pdf.worker.shim.mjs", "application/javascript; charset=utf-8"),
+    "/vendor/polyfills.mjs": ("vendor/polyfills.mjs", "application/javascript; charset=utf-8"),
 }
 
 CSP = (
