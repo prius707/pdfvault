@@ -22,7 +22,7 @@
         </div>
 
         <nav class="tabs" role="tablist" aria-label="Workspace">
-          <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="protect">Protect</button>
+          <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="protect">Combine &amp; Protect</button>
           <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="sign">Sign &amp; Edit</button>
           <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="inspect">Inspect</button>
           <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="decrypt">Unlock</button>
@@ -42,21 +42,29 @@
       <form id="protectForm" class="sheet" autocomplete="off">
         <div class="sec">
           <div class="sec-head">
-            <h2 class="sec-title">Files</h2>
+            <h2 class="sec-title">Files &amp; Combine Order</h2>
             <div class="toolbar">
               <span class="sec-meta" id="queueSummary">No files</span>
-              <button type="button" class="btn btn-sm" id="btnAddFiles">Add…</button>
+              <button type="button" class="btn btn-sm" id="btnAddFiles">Add PDFs / Images…</button>
               <button type="button" class="btn btn-sm btn-danger" id="btnClearFiles" disabled>Clear</button>
             </div>
           </div>
 
           <input type="file" id="fileInputProtect" accept=".pdf,.pdfvault,application/pdf,image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif" multiple class="hidden">
           <div class="dropzone" id="dropProtect" tabindex="0" role="button" aria-label="Drop PDFs, images, or .pdfvault files here or browse">
-            <strong>Drop PDFs, images, or .pdfvault files here, or browse</strong>
-            <span>Mix PDFs and JPG/PNG/WebP images in any order · EXIF stripped locally</span>
+            <strong>Drop PDFs or images to combine &amp; protect, or browse</strong>
+            <span>Mix PDFs and JPG/PNG/WebP images in any order · reorder with ↑ ↓ · EXIF stripped locally</span>
           </div>
 
           <div class="file-list" id="fileList"></div>
+
+          <div class="action-bar mt-10">
+            <div class="mode-pills">
+              <label class="check"><input type="radio" name="outMode" value="combine" checked><span>Combine into 1 PDF</span></label>
+              <label class="check"><input type="radio" name="outMode" value="batch"><span>Keep separate files</span></label>
+            </div>
+            <button type="button" class="btn btn-sm" id="btnCombineOnly" disabled>Combine without password</button>
+          </div>
         </div>
 
         <div class="sec">
@@ -172,18 +180,9 @@
             </div>
           </details>
 
-          <div class="pw-grid mt-14 align-end">
-            <div class="field">
-              <label for="outputName">Output filename</label>
-              <input type="text" id="outputName" value="combined_protected.pdf" spellcheck="false">
-            </div>
-            <div class="field">
-              <label>Mode</label>
-              <div class="mode-pills">
-                <label class="check"><input type="radio" name="outMode" value="combine" checked><span>Combine into 1 file</span></label>
-                <label class="check"><input type="radio" name="outMode" value="batch"><span>Separate files</span></label>
-              </div>
-            </div>
+          <div class="field mt-14">
+            <label for="outputName">Output filename</label>
+            <input type="text" id="outputName" value="combined_protected.pdf" spellcheck="false">
           </div>
 
           <div class="action-bar mt-14">
@@ -477,7 +476,7 @@
   </footer>
 
   <script src="./engine.js" integrity="sha384-nZ8F3kH8yrS0d9CEJFGXEf/p9SniF/T157OgfU5CCfxxvX3Y/okCTCOomKLdxSUg"></script>
-  <script src="./app.js" integrity="sha384-F1kmJTLuBzGhue2Tg4rPSj21brMSOW6nY00f4Gxdn0Jyx8eWGiGF8/ESpkdZf1Ox"></script>
+  <script src="./app.js" integrity="sha384-swzy8jgWhogA8SmjbnzuOLBCI+eIoXQ/aDd6ZkVvFo2oiyoHJt3IhzpdIoDacYFS"></script>
   <script src="./sign.js" integrity="sha384-PKICsW2tcv6/TEeFSREJkF1nr4gLRIgFkGk1jh2R+/Cbsfwa+72uL/5GWUTisJzl"></script>
 </body>
 </html>

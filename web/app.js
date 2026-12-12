@@ -602,8 +602,17 @@
 
     $('btnClearFiles').disabled = !hasFiles || state.busy;
     $('btnProtect').disabled = !state.ready || !hasFiles || state.busy;
+    $('btnCombineOnly').disabled = !state.ready || !hasFiles || state.busy || batch;
     $('outputName').disabled = batch;
     $('dropProtect').classList.toggle('compact', hasFiles);
+
+    if (state.queue.length >= 2) {
+      $('btnCombineOnly').textContent = 'Combine ' + state.queue.length + ' files (no password)';
+    } else if (state.queue.length === 1 && state.queue[0].isImage) {
+      $('btnCombineOnly').textContent = 'Save image as PDF';
+    } else {
+      $('btnCombineOnly').textContent = 'Combine without password';
+    }
 
     if (state.busy) {
       $('btnProtect').textContent = vault ? 'Encrypting (Argon2id)…' : 'Encrypting…';
@@ -1128,6 +1137,59 @@
   }
 
   $('protectForm').addEventListener('submit', runProtect);
+
+  $('btnCombineOnly').addEventListener('click', async () => {
+    if (!state.ready || state.busy || state.queue.length === 0) return;
+
+    for (const it of state.queue) {
+      if (it.inspect && it.inspect.encrypted && !it.unlockPassword) {
+        setStatus($('protectStatus'), 'err', '"' + it.name + '" is locked. Enter its source password in the list.');
+        return;
+      }
+    }
+
+    const opts = {
+      userPassword: '',
+      ownerPassword: '',
+      keyfileBytes: null,
+      stripMetadata: $('optStripMeta').checked,
+      sanitizeActive: $('optSanitize').checked,
+      addBookmarks: $('optBookmarks').checked,
+      deduplicateStreams: $('optDedup').checked,
+      allowUnencrypted: true,
+      vaultMode: false,
+      perms: { allowAccess: true }
+    };
+
+    state.busy = true;
+    updateProtectButton();
+    setStatus($('protectStatus'), 'info', 'Combining locally into PDF…');
+    try {
+      const res = await rpc('combine', {
+        inputs: state.queue.map((it) => ({
+          bytes: it.bytes,
+          name: it.name,
+          pages: it.pages,
+          unlockPassword: it.unlockPassword
+        })),
+        opts
+      });
+      let outName = state.queue.length === 1
+        ? stripExt(state.queue[0].name) + '.pdf'
+        : 'combined.pdf';
+      triggerDownload(new Uint8Array(res.bytes), outName);
+      const parts = [res.info.total_pages + ' pages', formatBytes(res.info.out_len)];
+      if (res.info.deduped_streams > 0) parts.push(res.info.deduped_streams + ' deduped');
+      if (res.info.sanitized_items > 0) parts.push(res.info.sanitized_items + ' stripped');
+      parts.push('unencrypted');
+      setStatus($('protectStatus'), 'ok', 'Saved ' + outName + ' (' + parts.join(' · ') + ').');
+    } catch (err) {
+      setStatus($('protectStatus'), 'err', err.message || 'Combine failed.');
+    } finally {
+      state.busy = false;
+      updateProtectButton();
+    }
+  });
 
   /* ---------- Inspect Tab ---------- */
 
