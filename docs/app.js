@@ -805,7 +805,7 @@
       : 'PDF 2.0 AES-256 (V=5, R=6)';
 
     if (vault) {
-      $('protectNote').textContent = 'Unlock in PDFVault Web or PDFVault.exe' + (state.protectKf ? ' (password + keyfile)' : '');
+      $('protectNote').textContent = 'Opens only in PDFVault' + (state.protectKf ? ' (password + keyfile)' : '');
     } else if (state.protectKf) {
       $('protectNote').textContent = 'Keyfile active — unlock in PDFVault with password + keyfile';
     } else {

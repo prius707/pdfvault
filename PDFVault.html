@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ZIxFiDTnZXQNOrzgPP/zy6WXEzcLO/EmCETsQOCTzOE=' blob: 'wasm-unsafe-eval'; worker-src blob:; style-src 'sha256-Z9vcP5V73wfy6Q6Wc1FGHxC8JNUJfjJ2ENaM2jDLc1k='; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-qomYxTWQG0nR5sawePF0rvwgSK+Z9NudPKhRZrPkmp0=' blob: 'wasm-unsafe-eval'; worker-src blob:; style-src 'sha256-Z9vcP5V73wfy6Q6Wc1FGHxC8JNUJfjJ2ENaM2jDLc1k='; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none';">
   <meta name="referrer" content="no-referrer">
   <title>PDFVault</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23191918'/%3E%3Crect x='9' y='15' width='14' height='10' rx='1.5' fill='none' stroke='%23f5f4ef' stroke-width='2'/%3E%3Cpath d='M12 15v-3a4 4 0 0 1 8 0v3' fill='none' stroke='%23f5f4ef' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
@@ -1230,7 +1230,7 @@ details.advanced summary {
               <input type="checkbox" id="optVaultMode">
               <span>
                 <strong>Wrap in .pdfvault container</strong>
-                <small>Argon2id + AES-256-GCM authenticated wrapper. Unlock here or in PDFVault.exe.</small>
+                <small>Argon2id + AES-256-GCM authenticated wrapper. Opens only in PDFVault.</small>
               </span>
             </label>
             <select id="vaultCostSelect" class="vault-cost-select" aria-label="Argon2id memory and passes" disabled>
@@ -2810,7 +2810,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
       : 'PDF 2.0 AES-256 (V=5, R=6)';
 
     if (vault) {
-      $('protectNote').textContent = 'Unlock in PDFVault Web or PDFVault.exe' + (state.protectKf ? ' (password + keyfile)' : '');
+      $('protectNote').textContent = 'Opens only in PDFVault' + (state.protectKf ? ' (password + keyfile)' : '');
     } else if (state.protectKf) {
       $('protectNote').textContent = 'Keyfile active — unlock in PDFVault with password + keyfile';
     } else {

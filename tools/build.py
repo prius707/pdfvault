@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """PDFVault release build.
 
-  python3 tools/build.py [--zig PATH] [--no-wasm] [--exe]
+  python3 tools/build.py [--zig PATH] [--no-wasm]
 
 1. (optional) compile src/*.c -> web/pdfvault.wasm with zig (wasm32-wasi reactor, -Os, 16 MiB stack)
 2. pin the wasm SHA-256 in web/engine.js (EXPECTED_WASM_SHA256)
 3. stamp SRI (sha384) for style.css / engine.js / app.js / sign.js into web/index.html
 4. build the offline single file PDFVault.html (everything inlined, CSP hashes) and syntax-check it
 5. mirror web/ into docs/ (GitHub Pages)
-6. (optional, --exe) cross-compile PDFVault.exe for x86_64 Windows with zig
+6. write SHA256SUMS
 
 Run from anywhere; paths are relative to the repository root.
 """
@@ -29,8 +29,6 @@ DOCS = os.path.join(ROOT, "docs")
 
 WASM_SRCS = ["crypto.c", "crypto_portable.c", "argon2.c", "vault.c", "password.c",
              "pdfcore.c", "inflate.c", "wasm_api.c"]
-EXE_SRCS = ["main.c", "gui_win.c", "crypto.c", "crypto_win.c", "argon2.c", "vault.c",
-            "password.c", "pdfcore.c", "inflate.c"]
 WEB_FILES = ["index.html", "style.css", "engine.js", "worker.js", "app.js", "sign.js", "pdfvault.wasm"]
 VENDOR_FILES = ["pdf.min.mjs", "pdf.worker.min.mjs", "pdf.worker.shim.mjs", "polyfills.mjs"]
 
@@ -164,21 +162,10 @@ def mirror_docs():
     print("[5] docs/ mirrored from web/")
 
 
-def build_exe(zig):
-    print("[6] cross-compiling PDFVault.exe (x86_64-windows-gnu)")
-    run([zig, "cc", "-target", "x86_64-windows-gnu", "-Os", "-std=c11", "-municode", "-Wl,--subsystem,windows",
-         "-Wall", "-Wno-unused-parameter", "-Wno-sign-compare", "-Wno-missing-field-initializers",
-         "-s", *[os.path.join("src", s) for s in EXE_SRCS], os.path.join("res", "app.rc"),
-         "-lbcrypt", "-lnormaliz", "-lcomctl32", "-lcomdlg32", "-lshell32", "-lole32", "-lgdi32", "-luser32",
-         "-o", "PDFVault.exe"])
-    print("    %d bytes" % os.path.getsize(os.path.join(ROOT, "PDFVault.exe")))
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--zig", default=shutil.which("zig") or "zig", help="path to the zig executable")
     ap.add_argument("--no-wasm", action="store_true", help="reuse the existing web/pdfvault.wasm")
-    ap.add_argument("--exe", action="store_true", help="also build PDFVault.exe")
     args = ap.parse_args()
 
     if not args.no_wasm:
@@ -187,20 +174,18 @@ def main():
     stamp_sri()
     single_sha = build_single_file()
     mirror_docs()
-    if args.exe:
-        build_exe(args.zig)
     write_checksums()
     print("\nPDFVault.html sha256:", single_sha)
 
 
 def write_checksums():
     lines = []
-    for rel in ("PDFVault.html", "PDFVault.exe", "web/pdfvault.wasm"):
+    for rel in ("PDFVault.html", "web/pdfvault.wasm"):
         path = os.path.join(ROOT, rel)
         if os.path.exists(path):
             lines.append("%s  %s" % (hashlib.sha256(read(path, "rb")).hexdigest(), rel))
     write(os.path.join(ROOT, "SHA256SUMS"), "\n".join(lines) + "\n")
-    print("[7] SHA256SUMS written (verify with: sha256sum -c SHA256SUMS)")
+    print("[6] SHA256SUMS written (verify with: sha256sum -c SHA256SUMS)")
 
 
 if __name__ == "__main__":

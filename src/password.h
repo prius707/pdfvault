@@ -28,7 +28,7 @@ typedef struct {
 /* Generate a CSPRNG password using one of the 6 presets. */
 bool pv_generate_preset(pv_pw_preset preset, char *out, size_t out_cap);
 
-/* Human-readable preset display name (for UI dropdown / CLI). */
+/* Preset display name and short id (e.g. "pq42"). */
 const char *pv_preset_label(pv_pw_preset preset);
 const char *pv_preset_cli_name(pv_pw_preset preset);
 

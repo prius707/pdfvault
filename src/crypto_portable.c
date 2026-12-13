@@ -1,5 +1,3 @@
-#ifndef _WIN32
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -554,5 +552,3 @@ bool pv_aes256_gcm_decrypt(const uint8_t key[32], const uint8_t nonce[12],
     pv_secure_zero(calc_tag, sizeof(calc_tag));
     return ok;
 }
-
-#endif

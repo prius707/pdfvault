@@ -5,7 +5,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/* Platform primitives (Windows CNG bcrypt.dll on _WIN32; portable C on POSIX) */
+/* Primitives (portable C in crypto_portable.c; randomness comes from the browser's
+   crypto.getRandomValues in WebAssembly, /dev/urandom in native test builds) */
 bool pv_random_bytes(uint8_t *out, size_t len);
 void pv_secure_zero(void *ptr, size_t len);
 
@@ -48,7 +49,7 @@ bool pv_aes_cbc_decrypt_iv_pad(const uint8_t *key, size_t key_len,
                                const uint8_t *ct, size_t ct_len,
                                uint8_t **out, size_t *out_len);
 
-/* UTF-8 password normalization (NFKC: Normaliz.dll on Windows, String.normalize in the web app; truncate <= 127 bytes) */
+/* UTF-8 password preparation: truncate to <= 127 bytes (the web app NFKC-normalizes before calling in) */
 size_t pv_prepare_password_utf8(const char *pw, uint8_t out[128]);
 
 /* ISO 32000-2 Algorithm 2.B (V=5, R=6 hardened KDF) */

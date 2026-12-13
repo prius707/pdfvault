@@ -139,14 +139,4 @@ bool pv_stamp_pdf(const uint8_t *data, size_t len, const char *unlock_password,
                   int *out_total_pages,
                   char *err_buf, size_t err_cap);
 
-/* Atomic write helper (writes to temp file then atomically renames). UTF-8 path on POSIX. */
-bool pv_write_file_atomic_utf8(const char *path, const uint8_t *data, size_t len,
-                               char *err_buf, size_t err_cap);
-
-#ifdef _WIN32
-#include <wchar.h>
-bool pv_write_file_atomic_w(const wchar_t *path, const uint8_t *data, size_t len,
-                            char *err_buf, size_t err_cap);
-#endif
-
 #endif
