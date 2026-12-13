@@ -11,7 +11,7 @@ Copy the `web/` folder to your home server, NAS, Raspberry Pi, or Mac, then serv
 
 > **Why HTTPS even on a local domain?**
 > 1. Prevents anyone on your Wi-Fi/LAN from tampering with the HTML/WASM in transit.
-> 2. Grants browsers a Secure Context so `Copy (30s)` uses the modern Clipboard API cleanly in macOS Safari & Chrome.
+> 2. Grants browsers a Secure Context so *Copy* uses the modern Clipboard API cleanly in macOS Safari & Chrome.
 
 ### Easiest: Caddy (Automatic Local HTTPS in 1 Command)
 1. Edit [`deploy/Caddyfile`](Caddyfile): set your local domain and the path to `web/`.
@@ -50,5 +50,5 @@ Just copy `PDFVault.html` (**~440 KB**) to your Mac and double-click it to open 
 - **Zero-knowledge static hosting**: Your server only serves read-only static files; PDFs and passwords never leave the client browser.
 - **Strict CSP**: Blocks all third-party scripts, fonts, CDNs, framing, form submissions, and outbound connections (`connect-src 'none'` in `PDFVault.html`, `connect-src 'self'` for loading `pdfvault.wasm` in `web/`).
 - **Zero persistence**: No cookies, no `localStorage`, no `sessionStorage`, no IndexedDB, `Cache-Control: no-store`.
-- **Memory hygiene**: Passwords are hidden by default, normalized with NFKC, and overwritten with zeros (`pv_secure_zero`) in WebAssembly linear memory after each operation. *Wipe RAM* and the 5-minute idle wipe restart the worker so its memory is released. (JavaScript strings cannot be zeroed, so treat this as best-effort hygiene, not a guarantee.)
+- **Memory hygiene**: Passwords are hidden by default, normalized with NFKC, and overwritten with zeros (`pv_secure_zero`) in WebAssembly linear memory after each operation. *Clear all* and the 5-minute idle wipe restart the worker so its memory is released. (JavaScript strings cannot be zeroed, so treat this as best-effort hygiene, not a guarantee.)
 - **Cross-compatible**: `.pdf` (AES-256 R=6) files open in Preview.app on Mac, Acrobat, Chrome, Safari, Firefox, and Edge. `.pdfvault` (Argon2id + AES-256-GCM) files unlock in **PDFVault Web** and the offline **`PDFVault.html`**.

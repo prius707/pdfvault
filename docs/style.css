@@ -575,10 +575,10 @@ select:focus {
   background: var(--danger);
 }
 
-.meter-progress.c-warn::-webkit-progress-value,
+.meter-progress.c-warn::-webkit-progress-value { background: var(--warn); }
 .meter-progress.c-warn::-moz-progress-bar { background: var(--warn); }
 
-.meter-progress.c-ok::-webkit-progress-value,
+.meter-progress.c-ok::-webkit-progress-value { background: var(--ok); }
 .meter-progress.c-ok::-moz-progress-bar { background: var(--ok); }
 
 .meter-row {
@@ -778,11 +778,47 @@ details.advanced summary {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
-  font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.55;
   color: var(--text-2);
-  word-break: break-all;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
+
+/* Hover details: plain English on the page, the technical version on hover / keyboard focus */
+.tip-text {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--text-3);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+[data-tip]:not(button):not(select):not(input) { cursor: help; }
+label [data-tip], summary [data-tip], .dropzone [data-tip] { cursor: pointer; }
+
+.tip-pop {
+  position: fixed;
+  z-index: 1000;
+  display: none;
+  max-width: min(340px, calc(100vw - 16px));
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--ink);
+  color: var(--ink-fg);
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+  text-transform: none;
+  letter-spacing: normal;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  pointer-events: none;
+  overflow-wrap: anywhere;
+}
+
+.tip-pop.show { display: block; }
 
 /* Utilities */
 .hidden { display: none !important; }

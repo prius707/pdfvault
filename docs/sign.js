@@ -266,7 +266,7 @@
 
   function updateCounters() {
     const pageCount = st.pageBoxes.length || 1;
-    $('signPageLabel').textContent = 'Page ' + (st.pageIndex + 1) + ' / ' + pageCount;
+    $('signPageLabel').textContent = 'Page ' + (st.pageIndex + 1) + ' of ' + pageCount;
     $('btnPagePrev').disabled = st.pageIndex <= 0;
     $('btnPageNext').disabled = st.pageIndex >= pageCount - 1;
     const totalEdits = st.annotations.length;
@@ -323,11 +323,13 @@
   function syncSaveLabel() {
     const btn = $('btnSignSave');
     if (st.source) {
-      btn.textContent = st.source.isVault ? 'Save (.pdfvault)' : 'Save (password-protected)';
-      btn.title = 'Keeps the same password as the file you opened';
+      btn.textContent = st.source.isVault ? 'Save (.pdfvault, same password)' : 'Save (keeps its password)';
+      App.setTip(btn, st.source.isVault
+        ? 'Re-wraps the signed copy in its Argon2id vault with the same password'
+        : 'Re-encrypts the signed copy with AES-256 (R=6), the same password and the same permissions', false);
     } else {
       btn.textContent = 'Save PDF';
-      btn.title = '';
+      App.setTip(btn, '', false);
     }
   }
 
@@ -335,18 +337,23 @@
   function syncRedactAvailability() {
     const b = $('btnToolRedact');
     b.disabled = !st.pdfDoc;
-    b.title = st.pdfDoc
-      ? 'Permanently removes everything under the box (the page is converted to an image)'
-      : 'Redaction needs page rendering — open the hosted app (pdf.prius.observer) to redact';
+    if (st.pdfDoc) {
+      b.removeAttribute('title');
+      App.setTip(b, 'Redact: permanently removes everything under the box (the page is converted to an image)', false);
+    } else {
+      /* Disabled buttons get no hover events, so use the browser's own tooltip here */
+      App.setTip(b, '', false);
+      b.title = 'Black out only works on the website (pdf.prius.observer), not in the offline file.';
+    }
   }
 
   async function openSignFile(file) {
     if (!file) return;
     if (!App.isReady()) {
-      App.setStatus($('signStatus'), 'err', 'WASM engine is still loading — try again in a moment.');
+      App.setStatus($('signStatus'), 'err', 'Still starting up — try again in a moment.');
       return;
     }
-    App.setStatus($('signStatus'), 'info', 'Loading ' + file.name + ' locally…');
+    App.setStatus($('signStatus'), 'info', 'Opening ' + file.name + '…');
     st.source = null;
     st.pendingReport = null;
     try {
@@ -367,12 +374,12 @@
         $('signUnlockBar').classList.remove('hidden');
         $('signUnlockPw').value = '';
         $('signUnlockPw').focus();
-        App.setStatus($('signStatus'), 'info', '"' + file.name + '" is encrypted (' + rep.algorithm + '). Enter its password above to unlock for editing.');
+        App.setStatus($('signStatus'), 'info', '"' + file.name + '" has a password. Type it above to open it.', 'Encrypted: ' + rep.algorithm);
         return;
       }
       await loadUnlockedPdf(bytes, file.name);
     } catch (err) {
-      App.setStatus($('signStatus'), 'err', err.message || 'Could not open PDF.');
+      App.showError($('signStatus'), err, 'Couldn\'t open this file.');
     }
   }
 
@@ -380,10 +387,10 @@
     if (!st.rawFileBytes) return;
     const pw = $('signUnlockPw').value;
     if (!pw) {
-      App.setStatus($('signStatus'), 'err', 'Enter the password to unlock this file.');
+      App.setStatus($('signStatus'), 'err', 'Type the file\'s password first.');
       return;
     }
-    App.setStatus($('signStatus'), 'info', 'Unlocking locally in WebAssembly…');
+    App.setStatus($('signStatus'), 'info', 'Opening…');
     try {
       const res = await App.rpc('decrypt', { bytes: st.rawFileBytes, password: pw });
       const rep = st.pendingReport || {};
@@ -405,10 +412,11 @@
         throw loadErr;
       }
       st.pendingReport = null;
-      App.setStatus($('signStatus'), 'info', 'Unlocked. Saving keeps it protected with the same password' +
-        (st.source.isVault ? ' (re-wrapped in its Argon2id vault).' : ' (AES-256).'));
+      App.setStatus($('signStatus'), 'info', 'Opened. When you save, it keeps the same password' +
+        (st.source.isVault ? ' and stays a .pdfvault file.' : '.'),
+        st.source.isVault ? 'Saving re-wraps it in its Argon2id vault' : 'Saving re-encrypts it with AES-256 (R=6)');
     } catch (err) {
-      App.setStatus($('signStatus'), 'err', err.message || 'Incorrect password.');
+      App.showError($('signStatus'), err, 'Wrong password.');
     }
   }
 
@@ -443,7 +451,7 @@
         await page.render({ canvasContext: pctx, viewport: vp }).promise;
       } catch (err) {
         if (tok !== renderToken) return;
-        App.setStatus($('signStatus'), 'err', 'Page preview error: ' + (err && err.message ? err.message : err));
+        App.setStatus($('signStatus'), 'err', 'Couldn\'t show this page.', 'Page preview error: ' + (err && err.message ? err.message : err));
       }
     } else {
       /* Offline standalone fallback sheet guide */
@@ -848,7 +856,7 @@
       st.annotations.push(copy);
     }
     updateCounters();
-    App.setStatus($('signStatus'), 'info', 'Copied selected item to all ' + st.pageBoxes.length + ' pages.');
+    App.setStatus($('signStatus'), 'info', 'Copied it to all ' + st.pageBoxes.length + ' pages.');
   });
 
   function deleteSelected() {
@@ -924,14 +932,16 @@
   $('btnToolWhiteout').addEventListener('click', () => {
     placeAnnotation({ kind: 'rect', w: 140, h: 22, rgb: 0xffffff });
     App.setStatus($('signStatus'), 'info',
-      'Cover box hides text visually only — the text underneath stays in the PDF and can still be copied. Use Redact to remove it permanently.');
+      'White-out only hides things visually — the text underneath is still in the file and can be copied. To remove something for good, use Black out.',
+      'Cover box: a visual overlay only; the original content stays in the PDF');
   });
 
   $('btnToolRedact').addEventListener('click', () => {
     if (!st.pdfDoc) return;
     placeAnnotation({ kind: 'redact', w: 140, h: 22, rgb: 0x000000 });
     App.setStatus($('signStatus'), 'info',
-      'Redact: everything under the box is permanently removed on save. Pages with redactions are converted to images (their text is no longer selectable) and form fields are flattened.');
+      'Black out: everything under the box is removed for good when you save. Those pages become pictures (their text can\'t be selected anymore), and the file\'s fill-in form fields stop working.',
+      'Redact: pages with redactions are rendered to images (~200 dpi) and the interactive form (AcroForm) is removed');
   });
 
   $('btnSignUndo').addEventListener('click', () => {
@@ -999,14 +1009,14 @@
     tray.classList.remove('hidden');
     const lbl = document.createElement('span');
     lbl.className = 'sign-inline-label';
-    lbl.textContent = 'Reuse signature:';
+    lbl.textContent = 'Use again:';
     tray.appendChild(lbl);
 
     for (const s of st.savedSigs) {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'sig-chip';
-      chip.title = 'Click to place on current page';
+      chip.title = 'Click to add it to this page';
       if (s.thumbUrl) {
         const im = document.createElement('img');
         im.src = s.thumbUrl;
@@ -1132,7 +1142,7 @@
 
   $('btnSigDrawPlace').addEventListener('click', () => {
     if (st.sigStrokes.length === 0) {
-      App.setStatus($('signStatus'), 'err', 'Draw a signature on the pad first.');
+      App.setStatus($('signStatus'), 'err', 'Draw your signature in the box first.');
       return;
     }
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -1262,7 +1272,7 @@
 
     const packed = await canvasToPdfImage(hi, false);
     if (!packed) {
-      App.setStatus($('signStatus'), 'err', 'Could not render typed signature.');
+      App.setStatus($('signStatus'), 'err', 'Couldn\'t create the typed signature.');
       return;
     }
     const aspect = packed.imgW / packed.imgH;
@@ -1310,7 +1320,7 @@
       st.uploadedBitmap = await createImageBitmap(f);
       renderUploadedPreview();
     } catch (err) {
-      App.setStatus($('signStatus'), 'err', 'Could not decode image: ' + (err && err.message ? err.message : err));
+      App.setStatus($('signStatus'), 'err', 'Couldn\'t read that picture.', 'Could not decode image: ' + (err && err.message ? err.message : err));
     }
   });
 
@@ -1325,7 +1335,7 @@
 
     const packed = await canvasToPdfImage(c, $('sigRemoveWhite').checked);
     if (!packed) {
-      App.setStatus($('signStatus'), 'err', 'Image appears completely transparent or blank.');
+      App.setStatus($('signStatus'), 'err', 'That picture looks blank.');
       return;
     }
     const aspect = packed.imgW / packed.imgH;
@@ -1434,7 +1444,7 @@
 
   /* Secure redaction: render the page, burn the boxes into the pixels, replace the page */
   async function redactedPageEdit(pageIndex, boxes) {
-    if (!st.pdfDoc) throw new Error('Redaction needs page rendering (hosted app).');
+    if (!st.pdfDoc) throw new Error('Black out only works on the website (pdf.prius.observer).');
     const page = await st.pdfDoc.getPage(pageIndex + 1);
     const pb = st.pageBoxes[pageIndex] || { w: 612, h: 792 };
     const base = page.getViewport({ scale: 1 });
@@ -1483,10 +1493,14 @@
     }
     const edits = [];
     for (const [pageIndex, boxes] of redactPages) {
-      App.setStatus($('signStatus'), 'info', 'Redacting page ' + (pageIndex + 1) + ' (rendering locally)…');
+      App.setStatus($('signStatus'), 'info', 'Blacking out page ' + (pageIndex + 1) + '…');
       edits.push(await redactedPageEdit(pageIndex, boxes));
     }
-    if (redactPages.size) notes.push(redactPages.size + ' page' + (redactPages.size === 1 ? '' : 's') + ' redacted (converted to image)');
+    if (redactPages.size) {
+      notes.push(redactPages.size === 1
+        ? '1 page was blacked out and is now a picture.'
+        : redactPages.size + ' pages were blacked out and are now pictures.');
+    }
     let imageText = 0;
     for (const a of st.annotations) {
       if (a.kind === 'redact') continue;
@@ -1497,7 +1511,11 @@
       }
       edits.push(annToEdit(a));
     }
-    if (imageText) notes.push(imageText + ' text item' + (imageText === 1 ? '' : 's') + ' with non-Western characters stamped as image');
+    if (imageText) {
+      notes.push(imageText === 1
+        ? '1 text item in another alphabet was added as a picture.'
+        : imageText + ' text items in other alphabets were added as pictures.');
+    }
 
     const res = await App.rpc('applyEdits', {
       bytes: st.workingPdfBytes,
@@ -1593,27 +1611,32 @@
     st.busy = true;
     $('btnSignSave').disabled = true;
     $('btnSignToProtect').disabled = true;
-    App.setStatus($('signStatus'), 'info', 'Stamping ' + st.annotations.length + ' edit(s) natively in WebAssembly…');
+    App.setStatus($('signStatus'), 'info', 'Saving your changes…');
     try {
       const { info, bytes, notes } = await buildSignedPdf();
       let outBytes = bytes;
       let outName = App.stripExt(st.fileName) + '_signed.pdf';
-      let protection = 'not password-protected';
+      let protection = 'It has no password.';
+      let tech = 'unencrypted';
       if (st.source) {
-        App.setStatus($('signStatus'), 'info', st.source.isVault
+        App.setStatus($('signStatus'), 'info', 'Adding back the same password…', st.source.isVault
           ? 'Re-wrapping in its Argon2id vault with the same password…'
           : 'Re-encrypting with the same password (AES-256)…');
         outBytes = await protectLikeSource(bytes);
         App.zeroU8(bytes);
         if (st.source.isVault) outName = App.stripExt(st.fileName) + '_signed.pdfvault';
-        protection = st.source.isVault ? 'still in its .pdfvault, same password' : 'still protected with the same password';
+        protection = st.source.isVault
+          ? 'It\'s still a .pdfvault file with the same password.'
+          : 'It\'s still protected with the same password.';
+        tech = st.source.isVault ? 'Argon2id vault + AES-256-GCM' : 'AES-256 R=6';
       }
       App.triggerDownload(outBytes, outName);
       App.setStatus($('signStatus'), 'ok',
-        'Saved ' + outName + ' (' + info.total_pages + ' pages, ' + info.applied_edits + ' edit(s), ' +
-        App.formatBytes(outBytes.length) + ' · ' + protection + (notes.length ? ' · ' + notes.join(' · ') : '') + ').');
+        'Done! Saved ' + outName + ' (' + info.total_pages + ' page' + (info.total_pages === 1 ? '' : 's') + ', ' +
+        App.formatBytes(outBytes.length) + '). ' + protection + (notes.length ? ' ' + notes.join(' ') : ''),
+        info.applied_edits + ' edit(s) stamped · ' + tech);
     } catch (err) {
-      App.setStatus($('signStatus'), 'err', err.message || 'Failed to save signed PDF.');
+      App.showError($('signStatus'), err, 'Couldn\'t save the file.');
     } finally {
       st.busy = false;
       $('btnSignSave').disabled = false;
@@ -1626,14 +1649,14 @@
     st.busy = true;
     $('btnSignSave').disabled = true;
     $('btnSignToProtect').disabled = true;
-    App.setStatus($('signStatus'), 'info', 'Building signed PDF for AES-256 / Argon2id protection…');
+    App.setStatus($('signStatus'), 'info', 'Getting your signed file ready…');
     try {
       const { bytes } = await buildSignedPdf();
       const outName = App.stripExt(st.fileName) + '_signed.pdf';
       await App.addBytesToProtectQueue(bytes, outName);
       App.setStatus($('signStatus'), '', '');
     } catch (err) {
-      App.setStatus($('signStatus'), 'err', err.message || 'Failed to prepare signed PDF.');
+      App.showError($('signStatus'), err, 'Couldn\'t prepare the signed file.');
     } finally {
       st.busy = false;
       $('btnSignSave').disabled = false;
@@ -1686,7 +1709,7 @@
       $('sigDrawer').classList.add('hidden');
       $('signWorkspace').classList.add('hidden');
       $('dropSign').classList.remove('hidden');
-      $('signFileSub').textContent = 'No PDF loaded';
+      $('signFileSub').textContent = 'No file open';
       const pctx = $('signPdfCanvas').getContext('2d');
       const octx = $('signOverlayCanvas').getContext('2d');
       pctx.clearRect(0, 0, $('signPdfCanvas').width, $('signPdfCanvas').height);

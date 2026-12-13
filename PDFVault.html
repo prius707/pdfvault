@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-qomYxTWQG0nR5sawePF0rvwgSK+Z9NudPKhRZrPkmp0=' blob: 'wasm-unsafe-eval'; worker-src blob:; style-src 'sha256-Z9vcP5V73wfy6Q6Wc1FGHxC8JNUJfjJ2ENaM2jDLc1k='; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-BpJ/JfgOPxEdVGuevgFAjyquDBeYh+TIqBw0zG+sCbE=' blob: 'wasm-unsafe-eval'; worker-src blob:; style-src 'sha256-uKNtQLv1Oi8wdqBQkugURIVnimBxsT+ewZ7aDAQPNvc='; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none';">
   <meta name="referrer" content="no-referrer">
   <title>PDFVault</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23191918'/%3E%3Crect x='9' y='15' width='14' height='10' rx='1.5' fill='none' stroke='%23f5f4ef' stroke-width='2'/%3E%3Cpath d='M12 15v-3a4 4 0 0 1 8 0v3' fill='none' stroke='%23f5f4ef' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
@@ -584,10 +584,10 @@ select:focus {
   background: var(--danger);
 }
 
-.meter-progress.c-warn::-webkit-progress-value,
+.meter-progress.c-warn::-webkit-progress-value { background: var(--warn); }
 .meter-progress.c-warn::-moz-progress-bar { background: var(--warn); }
 
-.meter-progress.c-ok::-webkit-progress-value,
+.meter-progress.c-ok::-webkit-progress-value { background: var(--ok); }
 .meter-progress.c-ok::-moz-progress-bar { background: var(--ok); }
 
 .meter-row {
@@ -787,11 +787,47 @@ details.advanced summary {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
-  font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.55;
   color: var(--text-2);
-  word-break: break-all;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
+
+/* Hover details: plain English on the page, the technical version on hover / keyboard focus */
+.tip-text {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--text-3);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+[data-tip]:not(button):not(select):not(input) { cursor: help; }
+label [data-tip], summary [data-tip], .dropzone [data-tip] { cursor: pointer; }
+
+.tip-pop {
+  position: fixed;
+  z-index: 1000;
+  display: none;
+  max-width: min(340px, calc(100vw - 16px));
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--ink);
+  color: var(--ink-fg);
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+  text-transform: none;
+  letter-spacing: normal;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  pointer-events: none;
+  overflow-wrap: anywhere;
+}
+
+.tip-pop.show { display: block; }
 
 /* Utilities */
 .hidden { display: none !important; }
@@ -1103,14 +1139,14 @@ details.advanced summary {
         <nav class="tabs" role="tablist" aria-label="Workspace">
           <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="protect">Combine &amp; Protect</button>
           <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="sign">Sign &amp; Edit</button>
-          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="inspect">Inspect</button>
-          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="decrypt">Unlock</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="inspect" data-tip="Inspect: cipher, revision, permissions, and password test">Check</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="decrypt" data-tip="Decrypt RC4, AES-128, AES-256 (R=5/R=6) PDFs and .pdfvault files">Unlock</button>
         </nav>
       </div>
 
       <div class="header-actions">
         <span class="status-label" id="engineStatusText">Loading…</span>
-        <button type="button" class="btn btn-sm" id="btnWipeRam" title="Zero in-memory files, passwords, signatures, and restart the WASM worker">Wipe RAM</button>
+        <button type="button" class="btn btn-sm" id="btnWipeRam" data-tip="Wipe RAM: zeroes in-memory files, passwords and signatures, then restarts the WebAssembly worker so its memory is released">Clear all</button>
       </div>
     </div>
   </header>
@@ -1121,26 +1157,26 @@ details.advanced summary {
       <form id="protectForm" class="sheet" autocomplete="off">
         <div class="sec">
           <div class="sec-head">
-            <h2 class="sec-title">Files &amp; Combine Order</h2>
+            <h2 class="sec-title">Files</h2>
             <div class="toolbar">
               <span class="sec-meta" id="queueSummary">No files</span>
-              <button type="button" class="btn btn-sm" id="btnAddFiles">Add PDFs / Images…</button>
-              <button type="button" class="btn btn-sm btn-danger" id="btnClearFiles" disabled>Clear</button>
+              <button type="button" class="btn btn-sm" id="btnAddFiles">Add files…</button>
+              <button type="button" class="btn btn-sm btn-danger" id="btnClearFiles" disabled>Remove all</button>
             </div>
           </div>
 
           <input type="file" id="fileInputProtect" accept=".pdf,.pdfvault,application/pdf,image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif" multiple class="hidden">
-          <div class="dropzone" id="dropProtect" tabindex="0" role="button" aria-label="Drop PDFs, images, or .pdfvault files here or browse">
-            <strong>Drop PDFs or images to combine &amp; protect, or browse</strong>
-            <span>Mix PDFs and JPG/PNG/WebP images in any order · reorder with ↑ ↓ · EXIF stripped locally</span>
+          <div class="dropzone" id="dropProtect" tabindex="0" role="button" aria-label="Drop PDFs or pictures here, or click to choose files">
+            <strong>Drop PDFs or pictures here, or click to choose</strong>
+            <span data-tip="Mix PDFs and JPG/PNG/WebP images in any order · reorder with ↑ ↓ · images become JPEG pages and their EXIF data (GPS location, camera) is stripped locally">Put them in any order with ↑ ↓. Hidden photo info, like location, is removed.</span>
           </div>
 
           <div class="file-list" id="fileList"></div>
 
           <div class="action-bar mt-10">
             <div class="mode-pills">
-              <label class="check"><input type="radio" name="outMode" value="combine" checked><span>Combine into 1 PDF</span></label>
-              <label class="check"><input type="radio" name="outMode" value="batch"><span>Keep separate files (one .zip)</span></label>
+              <label class="check"><input type="radio" name="outMode" value="combine" checked><span>Combine into one PDF</span></label>
+              <label class="check"><input type="radio" name="outMode" value="batch"><span>Keep them separate (one .zip download)</span></label>
             </div>
             <button type="button" class="btn btn-sm" id="btnCombineOnly" disabled>Combine without password</button>
           </div>
@@ -1154,39 +1190,39 @@ details.advanced summary {
 
           <div class="pw-grid">
             <div class="field">
-              <label for="pwInput">Open password</label>
-              <input type="password" id="pwInput" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Enter or generate password">
+              <label for="pwInput"><span class="tip-text" data-tip="Open (user) password. PDF 2.0 AES-256 uses up to 127 bytes of it (UTF-8, NFKC-normalized).">Password to open the file</span></label>
+              <input type="password" id="pwInput" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Type one, or press Generate">
             </div>
             <div class="field">
-              <label for="pwConfirm">Confirm password</label>
-              <input type="password" id="pwConfirm" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Repeat password">
+              <label for="pwConfirm">Type it again</label>
+              <input type="password" id="pwConfirm" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Same password again">
             </div>
           </div>
 
           <div class="gen-bar">
-            <select id="presetSelect" aria-label="Password generator preset"></select>
+            <select id="presetSelect" aria-label="Kind of password to generate"></select>
             <button type="button" class="btn" id="btnGenerate">Generate</button>
-            <button type="button" class="btn" id="btnCopyPw">Copy (30s)</button>
+            <button type="button" class="btn" id="btnCopyPw" data-tip="Copies the password, then clears your clipboard after 30 seconds">Copy</button>
           </div>
 
           <div class="meter-box" id="meterBox">
             <progress class="meter-progress" id="meterProg" max="256" value="0" aria-label="Password strength"></progress>
-            <div class="meter-row">
-              <span class="meter-label" id="meterLabel">No password</span>
-              <span class="mono" id="meterBits">0 bits</span>
+            <div class="meter-row" id="meterRow">
+              <span class="meter-label" id="meterLabel">No password yet</span>
+              <span id="meterBits"></span>
             </div>
-            <div class="sec-meta mono mt-8" id="meterTimes">AES-256 R=6 · Argon2id estimate</div>
+            <div class="sec-meta mt-8" id="meterTimes">Type or generate a password to see how strong it is.</div>
             <div class="meter-warn hidden" id="meterWarn"></div>
           </div>
 
           <div class="keyfile-bar">
             <div class="keyfile-info" id="protectKfInfo">
-              <strong>Keyfile</strong> (optional 2FA) — mix any file with your password
+              <strong>Key file</strong> (optional): also require a file to open it, like a second key
             </div>
             <input type="file" id="protectKfInput" class="hidden">
             <div class="toolbar">
-              <button type="button" class="btn btn-sm" id="btnProtectKfPick">Attach…</button>
-              <button type="button" class="btn btn-sm" id="btnProtectKfGen">New .key</button>
+              <button type="button" class="btn btn-sm" id="btnProtectKfPick">Choose file…</button>
+              <button type="button" class="btn btn-sm" id="btnProtectKfGen" data-tip="Generates a random 256-bit .key file, downloads it and attaches it">Make a key file</button>
               <button type="button" class="btn btn-sm btn-danger hidden" id="btnProtectKfClear">Remove</button>
             </div>
           </div>
@@ -1194,80 +1230,80 @@ details.advanced summary {
 
         <div class="sec">
           <div class="sec-head">
-            <h2 class="sec-title">Encryption &amp; Output</h2>
-            <span class="sec-meta" id="actionHint">PDF 2.0 AES-256 (R=6)</span>
+            <h2 class="sec-title">Options</h2>
+            <span class="sec-meta tip-text" id="actionHint" data-tip="PDF 2.0 AES-256 (V=5, R=6)">Standard PDF password</span>
           </div>
 
           <div class="opts-grid">
             <label class="check">
               <input type="checkbox" id="optStripMeta" checked>
-              <span>Strip metadata &amp; XMP<small>Remove Info dict, XMP &amp; PieceInfo</small></span>
+              <span data-tip="Strip metadata &amp; XMP: removes the Info dictionary (title, author, producer, dates), XMP metadata and PieceInfo"><span class="tip-text">Remove hidden details</span><small>Author, title, dates and app info stored in the file</small></span>
             </label>
             <label class="check">
               <input type="checkbox" id="optSanitize" checked>
-              <span>Sanitize active content<small>Strip JavaScript, auto-actions, launch/remote links &amp; embedded files</small></span>
+              <span data-tip="Sanitize active content: strips JavaScript, auto-actions (OpenAction/AA), Launch, SubmitForm, ImportData, remote GoToR/GoToE links, RichMedia, XFA and embedded files. URI web links are kept."><span class="tip-text">Remove risky content</span><small>Scripts, attachments and anything that runs by itself. Web links stay.</small></span>
             </label>
             <label class="check">
               <input type="checkbox" id="optBookmarks" checked>
-              <span>Add bookmarks<small>Outline entry per merged document</small></span>
+              <span data-tip="Outline entry per merged document; each file's own bookmarks are nested underneath"><span class="tip-text">Add bookmarks</span><small>One per file when combining, to jump between them</small></span>
             </label>
             <label class="check">
               <input type="checkbox" id="optDedup" checked>
-              <span>Deduplicate streams<small>Merge identical fonts &amp; images</small></span>
+              <span data-tip="Deduplicate streams: merges identical fonts &amp; images (matched by SHA-256)"><span class="tip-text">Make the file smaller</span><small>Fonts and images that repeat are stored once</small></span>
             </label>
             <label class="check">
               <input type="checkbox" id="optAiGate" checked>
-              <span>Require ≥100-bit password<small>Warn or block weak passwords</small></span>
+              <span data-tip="Require ≥100-bit password: blocks weaker passwords (doesn't apply when a key file is used)"><span class="tip-text">Require a strong password</span><small>Won't save unless the password is rated Strong</small></span>
             </label>
             <label class="check">
               <input type="checkbox" id="optAutoClear" checked>
-              <span>Clear secrets after save<small>Wipe fields &amp; re-mask inputs</small></span>
+              <span data-tip="Clear secrets after save: wipes the password fields, per-file passwords and key file, and re-masks the inputs"><span class="tip-text">Clear passwords after saving</span><small>Empties the password boxes once the file is saved</small></span>
             </label>
           </div>
 
           <div class="vault-row" id="vaultBox">
             <label class="check">
               <input type="checkbox" id="optVaultMode">
-              <span>
-                <strong>Wrap in .pdfvault container</strong>
-                <small>Argon2id + AES-256-GCM authenticated wrapper. Opens only in PDFVault.</small>
+              <span data-tip="Wrap in .pdfvault container: Argon2id key derivation + AES-256-GCM authenticated encryption. Opens only in PDFVault (this site or the offline PDFVault.html).">
+                <strong class="tip-text">Save as a .pdfvault file (extra protection)</strong>
+                <small>Much harder to crack than a normal protected PDF, but only PDFVault can open it.</small>
               </span>
             </label>
-            <select id="vaultCostSelect" class="vault-cost-select" aria-label="Argon2id memory and passes" disabled>
-              <option value="65536:4" selected>Argon2id · 64 MiB / 4 passes</option>
-              <option value="131072:6">Argon2id · 128 MiB / 6 passes</option>
-              <option value="262144:8">Argon2id · 256 MiB / 8 passes</option>
+            <select id="vaultCostSelect" class="vault-cost-select" aria-label="How hard to crack" data-tip="Argon2id · 64 MiB / 4 passes" disabled>
+              <option value="65536:4" selected title="Argon2id · 64 MiB / 4 passes">Standard</option>
+              <option value="131072:6" title="Argon2id · 128 MiB / 6 passes (also about 3× slower to open)">Stronger · 3× harder to crack</option>
+              <option value="262144:8" title="Argon2id · 256 MiB / 8 passes (also about 8× slower to open)">Strongest · 8× harder to crack</option>
             </select>
           </div>
 
           <details class="advanced">
-            <summary>PDF permissions &amp; owner password</summary>
+            <summary><span class="tip-text" data-tip="PDF permissions (/P flags) &amp; owner password">Printing, copying &amp; editing limits (optional)</span></summary>
             <div class="advanced-body">
               <div class="field">
-                <label for="ownerPwInput">Owner password (leave blank — recommended)</label>
-                <input type="password" id="ownerPwInput" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Random 256-bit key">
-                <div class="field-hint">The owner password also <strong>opens</strong> the PDF with full access, so it must be as strong as the open password. Blank uses an unguessable random key.</div>
+                <label for="ownerPwInput"><span class="tip-text" data-tip="Owner password: unlocks the same AES-256 key as the open password, with full access">Password to change the limits (leave blank — recommended)</span></label>
+                <input type="password" id="ownerPwInput" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Leave blank to use a random one">
+                <div class="field-hint" data-tip="Blank uses an unguessable random 256-bit owner key">This password also <strong>opens</strong> the file, with no limits, so it must be as strong as the main password. Leave it blank and a random one that nobody knows is used.</div>
               </div>
-              <div class="field-hint mb-8">Permissions are honor-system flags: Acrobat and Chrome obey them, but anyone with the open password can remove them. The open password is the real protection.</div>
+              <div class="field-hint mb-8" data-tip="Permissions are honor-system flags: Acrobat and Chrome obey them, but tools like qpdf ignore them">These limits are requests, not locks. Most PDF apps follow them, but anyone who can open the file can remove them. The password is what really protects it.</div>
               <div class="opts-grid">
-                <label class="check"><input type="checkbox" id="permPrintHigh" checked><span>High-res print</span></label>
-                <label class="check"><input type="checkbox" id="permPrintLow" checked><span>Low-res print</span></label>
-                <label class="check"><input type="checkbox" id="permCopy" checked><span>Copy text &amp; images</span></label>
-                <label class="check"><input type="checkbox" id="permModify" checked><span>Modify document</span></label>
-                <label class="check"><input type="checkbox" id="permAnnotate" checked><span>Annotate &amp; fill forms</span></label>
-                <label class="check"><input type="checkbox" id="permAssemble" checked><span>Assemble pages</span></label>
-                <label class="check"><input type="checkbox" id="permAccess" checked><span>Accessibility</span></label>
+                <label class="check"><input type="checkbox" id="permPrintLow" checked><span data-tip="Low-res print (/P bit 3)">Allow printing</span></label>
+                <label class="check"><input type="checkbox" id="permPrintHigh" checked><span data-tip="High-res print (/P bit 12)">Allow full-quality printing</span></label>
+                <label class="check"><input type="checkbox" id="permCopy" checked><span data-tip="Copy text &amp; images (/P bit 5)">Allow copying text &amp; images</span></label>
+                <label class="check"><input type="checkbox" id="permModify" checked><span data-tip="Modify document (/P bit 4)">Allow editing</span></label>
+                <label class="check"><input type="checkbox" id="permAnnotate" checked><span data-tip="Annotate &amp; fill forms (/P bits 6 and 9)">Allow comments &amp; filling in forms</span></label>
+                <label class="check"><input type="checkbox" id="permAssemble" checked><span data-tip="Assemble pages: insert, delete, rotate (/P bit 11)">Allow adding, removing &amp; rotating pages</span></label>
+                <label class="check"><input type="checkbox" id="permAccess" checked><span data-tip="Accessibility text extraction (/P bit 10)">Allow screen readers</span></label>
               </div>
             </div>
           </details>
 
           <div class="field mt-14">
-            <label for="outputName">Output filename</label>
+            <label for="outputName">File name</label>
             <input type="text" id="outputName" value="combined_protected.pdf" spellcheck="false">
           </div>
 
           <div class="action-bar mt-14">
-            <span class="sec-meta" id="protectNote">Standard PDF 2.0 compatible with Preview &amp; Acrobat</span>
+            <span class="sec-meta tip-text" id="protectNote" data-tip="Standard PDF 2.0 (AES-256, R=6): compatible with Preview, Acrobat, Chrome, Firefox and Edge">Opens in any PDF app with the password</span>
             <button type="submit" class="btn btn-primary" id="btnProtect" disabled>Protect PDF</button>
           </div>
 
@@ -1283,22 +1319,22 @@ details.advanced summary {
           <div class="sec-head">
             <h2 class="sec-title">Sign &amp; Edit</h2>
             <div class="toolbar">
-              <span class="sec-meta" id="signFileSub">No PDF loaded</span>
+              <span class="sec-meta" id="signFileSub">No file open</span>
               <button type="button" class="btn btn-sm" id="btnSignOpen">Open file…</button>
             </div>
           </div>
 
           <input type="file" id="fileInputSign" accept=".pdf,.pdfvault,application/pdf,image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif" class="hidden">
-          <div class="dropzone" id="dropSign" tabindex="0" role="button" aria-label="Drop a PDF, image, or .pdfvault file to sign and edit">
-            <strong>Drop a PDF, image, or .pdfvault here, or browse</strong>
-            <span>Draw or type signatures, add text, dates, marks, or redact</span>
+          <div class="dropzone" id="dropSign" tabindex="0" role="button" aria-label="Drop a PDF, picture or .pdfvault file to sign and edit, or click to choose">
+            <strong>Drop a PDF, picture or .pdfvault file here, or click to choose</strong>
+            <span>Sign it, add text, dates and checkmarks, or black out private info</span>
           </div>
 
           <form id="signUnlockBar" class="sign-unlock-bar hidden" autocomplete="off">
-            <div class="sec-meta">This file is encrypted. Enter its password to unlock for editing:</div>
+            <div class="sec-meta">This file has a password. Type it to open the file:</div>
             <div class="pw-wrap mt-8">
-              <input type="password" id="signUnlockPw" class="mono" autocomplete="current-password" spellcheck="false" placeholder="Unlock password">
-              <button type="submit" class="btn btn-primary" id="btnSignUnlock">Unlock</button>
+              <input type="password" id="signUnlockPw" class="mono" autocomplete="current-password" spellcheck="false" placeholder="Password">
+              <button type="submit" class="btn btn-primary" id="btnSignUnlock">Open</button>
             </div>
           </form>
 
@@ -1309,8 +1345,8 @@ details.advanced summary {
               <button type="button" class="btn btn-sm" id="btnToolDate">+ Date</button>
               <button type="button" class="btn btn-sm" id="btnToolCheck">+ ✓</button>
               <button type="button" class="btn btn-sm" id="btnToolCross">+ ✗</button>
-              <button type="button" class="btn btn-sm" id="btnToolWhiteout" title="Visual cover only — the text underneath stays in the PDF and can still be copied">+ Cover box</button>
-              <button type="button" class="btn btn-sm" id="btnToolRedact" title="Permanently removes everything under the box (the page is converted to an image)">+ Redact</button>
+              <button type="button" class="btn btn-sm" id="btnToolWhiteout" data-tip="Cover box: a visual cover only — the text underneath stays in the PDF and can still be copied">+ White-out</button>
+              <button type="button" class="btn btn-sm" id="btnToolRedact" data-tip="Redact: permanently removes everything under the box (the page is converted to an image)">+ Black out</button>
               <span class="sign-toolbar-sep" aria-hidden="true"></span>
               <button type="button" class="btn btn-sm" id="btnSignUndo" disabled>Undo</button>
               <button type="button" class="btn btn-sm btn-danger" id="btnSignClearPage" disabled>Clear page</button>
@@ -1323,7 +1359,7 @@ details.advanced summary {
                 <div class="sig-tabs" role="tablist">
                   <button type="button" class="sig-tab-btn active" data-sigmode="draw">Draw</button>
                   <button type="button" class="sig-tab-btn" data-sigmode="type">Type</button>
-                  <button type="button" class="sig-tab-btn" data-sigmode="upload">Image</button>
+                  <button type="button" class="sig-tab-btn" data-sigmode="upload">Upload</button>
                 </div>
                 <button type="button" class="btn btn-quiet" id="btnSigClose">Close</button>
               </div>
@@ -1333,16 +1369,16 @@ details.advanced summary {
                   <canvas id="sigPad" class="sig-pad-canvas" width="560" height="170"></canvas>
                 </div>
                 <div class="sig-controls">
-                  <span class="sign-inline-label">Ink</span>
+                  <span class="sign-inline-label">Color</span>
                   <div class="swatch-group" id="sigDrawSwatches">
                     <button type="button" class="swatch-btn sw-blue active" data-rgb="0x1d4ed8" title="Blue ink" aria-label="Blue ink"></button>
                     <button type="button" class="swatch-btn sw-black" data-rgb="0x111827" title="Black ink" aria-label="Black ink"></button>
                     <button type="button" class="swatch-btn sw-red" data-rgb="0xdc2626" title="Red ink" aria-label="Red ink"></button>
                   </div>
-                  <label class="sign-inline-label" for="sigDrawWidth">Weight</label>
+                  <label class="sign-inline-label" for="sigDrawWidth">Thickness</label>
                   <input type="range" id="sigDrawWidth" class="sig-range" min="1.2" max="5" step="0.2" value="2.4">
                   <button type="button" class="btn btn-sm" id="btnSigPadClear">Clear</button>
-                  <button type="button" class="btn btn-primary btn-sm" id="btnSigDrawPlace">Place</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="btnSigDrawPlace">Add to page</button>
                 </div>
               </div>
 
@@ -1355,10 +1391,10 @@ details.advanced summary {
                   <div class="field">
                     <label for="sigTypeStyle">Style</label>
                     <select id="sigTypeStyle">
-                      <option value="script">Script</option>
-                      <option value="classic">Serif italic</option>
-                      <option value="modern">Sans</option>
-                      <option value="formal">Bold serif</option>
+                      <option value="script">Handwriting</option>
+                      <option value="classic">Classic</option>
+                      <option value="modern">Plain</option>
+                      <option value="formal">Bold</option>
                     </select>
                   </div>
                 </div>
@@ -1366,20 +1402,20 @@ details.advanced summary {
                   <canvas id="sigTypePreview" class="sig-pad-canvas" width="560" height="140"></canvas>
                 </div>
                 <div class="sig-controls">
-                  <span class="sign-inline-label">Ink</span>
+                  <span class="sign-inline-label">Color</span>
                   <div class="swatch-group" id="sigTypeSwatches">
                     <button type="button" class="swatch-btn sw-blue active" data-rgb="0x1d4ed8" title="Blue ink" aria-label="Blue ink"></button>
                     <button type="button" class="swatch-btn sw-black" data-rgb="0x111827" title="Black ink" aria-label="Black ink"></button>
                     <button type="button" class="swatch-btn sw-red" data-rgb="0xdc2626" title="Red ink" aria-label="Red ink"></button>
                   </div>
-                  <button type="button" class="btn btn-primary btn-sm" id="btnSigTypePlace">Place</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="btnSigTypePlace">Add to page</button>
                 </div>
               </div>
 
               <div id="sigModeUpload" class="hidden">
                 <input type="file" id="sigUploadInput" accept="image/png,image/jpeg,image/webp" class="hidden">
                 <div class="toolbar">
-                  <button type="button" class="btn btn-sm" id="btnSigUploadPick">Choose PNG / JPG…</button>
+                  <button type="button" class="btn btn-sm" id="btnSigUploadPick">Choose a picture…</button>
                   <label class="check">
                     <input type="checkbox" id="sigRemoveWhite" checked>
                     <span>Remove white background</span>
@@ -1389,7 +1425,7 @@ details.advanced summary {
                   <canvas id="sigUploadPreview" class="sig-pad-canvas" width="560" height="140"></canvas>
                 </div>
                 <div class="sig-controls">
-                  <button type="button" class="btn btn-primary btn-sm" id="btnSigUploadPlace" disabled>Place</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="btnSigUploadPlace" disabled>Add to page</button>
                 </div>
               </div>
             </div>
@@ -1414,7 +1450,7 @@ details.advanced summary {
                   <input type="number" id="propFontSize" min="6" max="96" step="1" value="13">
                   <label class="check">
                     <input type="checkbox" id="propHasBg">
-                    <span>White fill</span>
+                    <span>White background</span>
                   </label>
                 </div>
               </div>
@@ -1429,14 +1465,14 @@ details.advanced summary {
                   <button type="button" class="swatch-btn sw-white" data-rgb="0xffffff" title="White" aria-label="White"></button>
                 </div>
                 <button type="button" class="btn btn-sm" id="btnPropDup">Duplicate</button>
-                <button type="button" class="btn btn-sm" id="btnPropAllPages" title="Place on every page at the same coordinates">All pages</button>
+                <button type="button" class="btn btn-sm" id="btnPropAllPages" title="Put a copy on every page, in the same spot">All pages</button>
                 <button type="button" class="btn btn-sm btn-danger" id="btnPropDelete">Delete</button>
               </div>
             </div>
 
             <div class="sign-nav">
               <div class="sign-nav-group">
-                <button type="button" class="btn btn-sm" id="btnPagePrev" disabled>Prev</button>
+                <button type="button" class="btn btn-sm" id="btnPagePrev" disabled>Previous</button>
                 <span class="mono sec-meta" id="signPageLabel">1 / 1</span>
                 <button type="button" class="btn btn-sm" id="btnPageNext" disabled>Next</button>
               </div>
@@ -1460,9 +1496,9 @@ details.advanced summary {
             </div>
 
             <div class="action-bar mt-14">
-              <span class="sec-meta">Drag to move · corner to resize · arrow keys nudge</span>
+              <span class="sec-meta">Drag to move · drag a corner to resize · arrow keys move it a little</span>
               <div class="toolbar">
-                <button type="button" class="btn" id="btnSignToProtect">Encrypt after signing →</button>
+                <button type="button" class="btn" id="btnSignToProtect" data-tip="Encrypt after signing: sends the signed copy to Combine &amp; Protect">Add a password after signing →</button>
                 <button type="button" class="btn btn-primary" id="btnSignSave">Save PDF</button>
               </div>
             </div>
@@ -1473,31 +1509,31 @@ details.advanced summary {
       </div>
     </section>
 
-    <!-- ==================== INSPECT ==================== -->
+    <!-- ==================== CHECK (INSPECT) ==================== -->
     <section id="tab-inspect" class="tab-panel" role="tabpanel">
       <form id="inspectForm" class="sheet" autocomplete="off">
         <div class="sec">
           <div class="sec-head">
-            <h2 class="sec-title">Inspect</h2>
-            <span class="sec-meta">Check cipher, revision, permissions, and verify password</span>
+            <h2 class="sec-title">Check a file</h2>
+            <span class="sec-meta tip-text" data-tip="Check cipher, revision, permissions, and verify password">See how a PDF is protected and test a password</span>
           </div>
 
           <input type="file" id="fileInputInspect" accept=".pdf,.pdfvault,application/pdf" class="hidden">
-          <div class="dropzone" id="dropInspect" tabindex="0" role="button">
-            <strong>Drop a PDF or .pdfvault to inspect</strong>
-            <span id="inspectFileLabel">No file selected</span>
+          <div class="dropzone" id="dropInspect" tabindex="0" role="button" aria-label="Drop a PDF or .pdfvault file to check, or click to choose">
+            <strong>Drop a PDF or .pdfvault file here, or click to choose</strong>
+            <span id="inspectFileLabel">No file chosen</span>
           </div>
 
           <div class="pw-wrap mt-12">
-            <input type="password" id="inspectPw" class="mono" autocomplete="current-password" spellcheck="false" placeholder="Optional password to test">
-            <button type="submit" class="btn btn-primary" id="btnInspectRun" disabled>Inspect</button>
+            <input type="password" id="inspectPw" class="mono" autocomplete="current-password" spellcheck="false" placeholder="Password to test (optional)">
+            <button type="submit" class="btn btn-primary" id="btnInspectRun" disabled>Check</button>
           </div>
 
           <div class="keyfile-bar">
-            <div class="keyfile-info" id="inspectKfInfo"><strong>Keyfile</strong> (optional) — attach if file used 2FA</div>
+            <div class="keyfile-info" id="inspectKfInfo"><strong>Key file</strong> (optional): add it if the file was protected with one</div>
             <input type="file" id="inspectKfInput" class="hidden">
             <div class="toolbar">
-              <button type="button" class="btn btn-sm" id="btnInspectKfPick">Attach…</button>
+              <button type="button" class="btn btn-sm" id="btnInspectKfPick">Choose file…</button>
               <button type="button" class="btn btn-sm btn-danger hidden" id="btnInspectKfClear">Remove</button>
             </div>
           </div>
@@ -1506,7 +1542,7 @@ details.advanced summary {
           <div id="inspectReportWrap" class="hidden">
             <dl class="report-grid" id="inspectReport"></dl>
             <div class="toolbar mt-10">
-              <button type="button" class="btn" id="btnSendToProtect">Re-encrypt in Protect →</button>
+              <button type="button" class="btn" id="btnSendToProtect" data-tip="Re-encrypt in Protect: moves this file (and the password you typed) to Combine &amp; Protect">Protect it again →</button>
             </div>
           </div>
         </div>
@@ -1519,13 +1555,13 @@ details.advanced summary {
         <div class="sec">
           <div class="sec-head">
             <h2 class="sec-title">Unlock</h2>
-            <span class="sec-meta">RC4, AES-128, AES-256 (R=5/R=6), and .pdfvault</span>
+            <span class="sec-meta tip-text" data-tip="RC4, AES-128, AES-256 (R=5/R=6), and .pdfvault">Save a copy without the password (you need to know it)</span>
           </div>
 
           <input type="file" id="fileInputDecrypt" accept=".pdf,.pdfvault,application/pdf" class="hidden">
-          <div class="dropzone" id="dropDecrypt" tabindex="0" role="button">
-            <strong>Drop a locked PDF or .pdfvault here</strong>
-            <span id="decryptFileLabel">No file selected</span>
+          <div class="dropzone" id="dropDecrypt" tabindex="0" role="button" aria-label="Drop a password-protected PDF or .pdfvault file, or click to choose">
+            <strong>Drop a password-protected PDF or .pdfvault file here, or click to choose</strong>
+            <span id="decryptFileLabel">No file chosen</span>
           </div>
 
           <div class="pw-wrap mt-12">
@@ -1535,10 +1571,10 @@ details.advanced summary {
           </div>
 
           <div class="keyfile-bar">
-            <div class="keyfile-info" id="decryptKfInfo"><strong>Keyfile</strong> (optional) — attach if file used 2FA</div>
+            <div class="keyfile-info" id="decryptKfInfo"><strong>Key file</strong> (optional): add it if the file was protected with one</div>
             <input type="file" id="decryptKfInput" class="hidden">
             <div class="toolbar">
-              <button type="button" class="btn btn-sm" id="btnDecryptKfPick">Attach…</button>
+              <button type="button" class="btn btn-sm" id="btnDecryptKfPick">Choose file…</button>
               <button type="button" class="btn btn-sm btn-danger hidden" id="btnDecryptKfClear">Remove</button>
             </div>
           </div>
@@ -1550,14 +1586,14 @@ details.advanced summary {
   </main>
 
   <div class="idle-banner hidden" id="idleBanner" role="alert">
-    <span id="idleBannerText">Inactive — wiping files and passwords soon.</span>
-    <button type="button" class="btn btn-sm" id="btnIdleStay">Keep working</button>
+    <span id="idleBannerText">Still there? Your files and passwords will be cleared soon.</span>
+    <button type="button" class="btn btn-sm" id="btnIdleStay">I'm still here</button>
   </div>
 
   <footer class="site-footer">
     <div class="footer-row">
-      <span class="mono" id="footerMeta">Local execution · auto-wipes after 5m idle</span>
-      <button type="button" class="btn btn-quiet" id="btnShowIntegrity">Verify checksum</button>
+      <span id="footerMeta" data-tip="Local execution · auto-wipes after 5 min idle">Everything happens on your device — nothing is uploaded · Clears itself after 5 idle minutes</span>
+      <button type="button" class="btn btn-quiet" id="btnShowIntegrity">Security details</button>
     </div>
     <div class="integrity-box hidden" id="integrityBox"></div>
   </footer>
@@ -2064,8 +2100,11 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     return out;
   }
 
-  function setStatus(el, kind, msg) {
+  /* Status line: a plain-English message, with optional technical detail shown on hover */
+  function setStatus(el, kind, msg, detail) {
     el.className = 'status-bar';
+    if (msg && detail && detail !== msg) el.setAttribute('data-tip', detail);
+    else el.removeAttribute('data-tip');
     if (!msg) {
       el.textContent = '';
       return;
@@ -2073,6 +2112,135 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     el.classList.add('show', kind);
     el.textContent = msg;
   }
+
+  /* Give an element hover detail (dotted underline marks text that has some) */
+  function setTip(el, tip, underline) {
+    if (tip) {
+      el.setAttribute('data-tip', tip);
+      if (underline !== false) el.classList.add('tip-text');
+    } else {
+      el.removeAttribute('data-tip');
+      el.classList.remove('tip-text');
+    }
+  }
+
+  /* Engine errors are technical: show a plain sentence and keep the original on hover */
+  const ERROR_RULES = [
+    [/^Failed to unlock "(.+?)": ([\s\S]*)$/, (m) => 'Couldn\'t open "' + m[1] + '": ' + plainError(m[2])],
+    [/^Failed to read "(.+?)": ([\s\S]*)$/, (m) => 'Couldn\'t read "' + m[1] + '": ' + plainError(m[2])],
+    [/^"(.+?)" is password-protected/, (m) => '"' + m[1] + '" has a password. Type it next to the file in the list.'],
+    [/^"(.+?)" has a missing or invalid \/Pages tree/, (m) => '"' + m[1] + '" looks damaged (its list of pages is missing).'],
+    [/^"(.+?)" contains 0 readable pages/, (m) => '"' + m[1] + '" has no pages that can be read.'],
+    [/^"(.+?)": ([\s\S]*)$/, (m) => '"' + m[1] + '": ' + plainError(m[2])],
+    [/Invalid page range "(.*?)" \(document has (\d+) pages?\)/, (m) => 'Pages "' + m[1] + '" don\'t exist — that file has ' + m[2] + ' pages.'],
+    [/Invalid page number "(.*?)" \(document has (\d+) pages?\)/, (m) => 'Page "' + m[1] + '" doesn\'t exist — that file has ' + m[2] + ' pages.'],
+    [/Invalid page range token/, () => 'That page list doesn\'t make sense. Try something like 1-3, 5.'],
+    [/INCORRECT PASSWORD|Incorrect password/, () => 'Wrong password.'],
+    [/Authentication failed/, () => 'Wrong password or key file (or the file was changed or damaged).'],
+    [/password-protected\. Provide its unlock password|requires its unlock password/, () => 'This file has a password. Type it first.'],
+    [/too small to be a valid PDF|Missing %PDF- header|Empty input file|Cannot add empty PDF/, () => 'This doesn\'t look like a PDF file.'],
+    [/trailer or cross-reference/, () => 'This PDF looks damaged and can\'t be read.'],
+    [/Malformed .*Encrypt/, () => 'This PDF\'s password protection looks damaged.'],
+    [/Unsupported PDF encryption handler/, () => 'This PDF uses a kind of protection PDFVault can\'t open.'],
+    [/missing or invalid \/Pages tree/, () => 'This PDF looks damaged (its list of pages is missing).'],
+    [/0 readable pages|No pages found/, () => 'This PDF has no pages that can be read.'],
+    [/Not a valid (PDFVault|\.pdfvault)/, () => 'This isn\'t a valid .pdfvault file.'],
+    [/Unsupported vault format version/, () => 'This .pdfvault file was made by a different version of PDFVault and can\'t be opened here.'],
+    [/unsafe Argon2id parameters/, () => 'This .pdfvault file is damaged or uses settings PDFVault won\'t open.'],
+    [/out of memory|Array buffer allocation failed/i, () => 'Ran out of memory. Try fewer or smaller files, or reload the page.'],
+    [/CSPRNG/, () => 'Couldn\'t create secure random numbers. Reload the page and try again.'],
+    [/An Open Password is required|Password is required/, () => 'Type a password first.'],
+    [/At least one PDF file is required|No PDF files added/, () => 'Add at least one file first.'],
+    [/Invalid keyfile length/, () => 'That key file can\'t be used.'],
+    [/integrity mismatch/i, () => 'Security check failed: the app\'s engine isn\'t the expected version. Reload the page, and don\'t use this copy if it keeps happening.'],
+    [/Failed to load pdfvault\.wasm|Worker failed to load/, () => 'Couldn\'t load the app. Check your internet connection and reload the page.'],
+    [/not initialized/, () => 'Still starting up — try again in a moment.'],
+    [/Engine restarted/, () => 'That was interrupted — please try again.'],
+    [/Failed to (serialize|encrypt)|key generation failed|encryption failed|Output buffer too small|Invalid (redaction page image|signature image buffer)|image size mismatch/,
+      () => 'Something went wrong while building the file. Please try again.'],
+    [/unreachable|memory access out of bounds|RuntimeError|call stack/i, () => 'This file couldn\'t be processed — it may be damaged. Please try again.']
+  ];
+
+  function plainError(msg) {
+    const text = String(msg || '').trim();
+    for (const [re, fn] of ERROR_RULES) {
+      const m = text.match(re);
+      if (m) return fn(m);
+    }
+    return text || 'Something went wrong.';
+  }
+
+  function showError(el, err, fallback) {
+    const raw = (err && err.message) ? err.message : (typeof err === 'string' && err ? err : '');
+    setStatus(el, 'err', raw ? plainError(raw) : (fallback || 'Something went wrong.'), raw);
+  }
+
+  /* ---------- Hover details: the page shows plain English; hovering over (or tabbing to)
+     anything with data-tip shows the technical detail ---------- */
+  const tipPop = document.createElement('div');
+  tipPop.className = 'tip-pop';
+  tipPop.id = 'tipPop';
+  tipPop.setAttribute('role', 'tooltip');
+  document.body.appendChild(tipPop);
+  let tipFor = null;
+  let tipPending = null;
+  let tipTimer = null;
+
+  function showTip(target) {
+    const text = target.getAttribute('data-tip');
+    if (!text || !target.isConnected) return;
+    tipFor = target;
+    tipPop.textContent = text;
+    tipPop.classList.add('show');
+    const r = target.getBoundingClientRect();
+    const margin = 8;
+    const w = tipPop.offsetWidth;
+    const h = tipPop.offsetHeight;
+    const left = Math.max(margin, Math.min(r.left, window.innerWidth - w - margin));
+    let top = r.bottom + 6;
+    if (top + h > window.innerHeight - margin && r.top - h - 6 >= margin) top = r.top - h - 6;
+    tipPop.style.left = Math.round(left) + 'px';
+    tipPop.style.top = Math.round(Math.max(margin, top)) + 'px';
+    target.setAttribute('aria-describedby', 'tipPop');
+  }
+
+  function hideTip() {
+    if (tipTimer) { clearTimeout(tipTimer); tipTimer = null; }
+    tipPending = null;
+    if (tipFor) { tipFor.removeAttribute('aria-describedby'); tipFor = null; }
+    tipPop.classList.remove('show');
+  }
+
+  function tipTarget(node) {
+    return node instanceof Element ? node.closest('[data-tip]') : null;
+  }
+
+  document.addEventListener('mouseover', (e) => {
+    const t = tipTarget(e.target);
+    if (t && (t === tipFor || t === tipPending)) return;
+    hideTip();
+    if (t) {
+      tipPending = t;
+      tipTimer = setTimeout(() => { tipTimer = null; tipPending = null; showTip(t); }, 250);
+    }
+  });
+  document.addEventListener('mouseout', (e) => {
+    const t = tipTarget(e.target);
+    if (!t || (e.relatedTarget instanceof Node && t.contains(e.relatedTarget))) return;
+    hideTip();
+  });
+  document.addEventListener('focusin', (e) => {
+    hideTip();
+    const t = tipTarget(e.target);
+    let keyboard = true;
+    try { keyboard = e.target.matches(':focus-visible'); } catch (_) {}
+    if (t && keyboard) showTip(t);
+  });
+  document.addEventListener('focusout', hideTip);
+  document.addEventListener('pointerdown', hideTip, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideTip(); });
+  window.addEventListener('scroll', hideTip, { passive: true, capture: true });
+  window.addEventListener('resize', hideTip, { passive: true });
 
   function triggerDownload(bytes, filename) {
     const isBin = /\.(pdfvault|key)$/i.test(filename);
@@ -2181,6 +2349,65 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     if (log10Years < 9) return '~' + Math.pow(10, log10Years - 6).toFixed(1) + ' million years';
     if (log10Years < 12) return '~' + Math.pow(10, log10Years - 9).toFixed(1) + ' billion yrs';
     return '~10^' + Math.floor(log10Years) + ' yrs';
+  }
+
+  /* The same estimate in everyday words */
+  function plainCrackTime(bits, gps) {
+    const log10Sec = (bits - 1) * 0.3010299956639812 - Math.log10(gps);
+    if (bits <= 0 || log10Sec < 0) return 'instantly';
+    const s = Math.pow(10, log10Sec);
+    const sig2 = (x) => Number(x.toPrecision(2));
+    const about = (x, unit) => {
+      const v = sig2(x);
+      return 'about ' + v.toLocaleString('en-US') + ' ' + unit + (v === 1 ? '' : 's');
+    };
+    if (s < 60) return about(Math.max(1, s), 'second');
+    if (s < 3600) return about(s / 60, 'minute');
+    if (s < 86400) return about(s / 3600, 'hour');
+    const days = s / 86400;
+    if (days < 365.25) return about(days, 'day');
+    const years = days / 365.25;
+    if (years < 1e6) return about(years, 'year');
+    if (years < 1e9) return 'about ' + sig2(years / 1e6) + ' million years';
+    if (years < 1.38e10) return 'about ' + sig2(years / 1e9) + ' billion years';
+    return 'longer than the age of the universe';
+  }
+
+  /* "Strong" starts exactly where "Require a strong password" lets a password through */
+  function strengthLabel(bits) {
+    if (bits >= 240) return 'Very strong';
+    if (bits >= 100) return 'Strong';
+    if (bits >= 60) return 'Fair';
+    if (bits >= 40) return 'Weak';
+    return 'Very weak';
+  }
+
+  const WARNING_TEXT = {
+    'short (<12 chars)': 'Too short — use at least 12 characters',
+    'common root (AI cracks instantly)': 'Starts with a very common password',
+    'keyboard/number sequence': 'Has an easy sequence like 1234 or qwerty',
+    'year pattern': 'Has a year in it',
+    'repeated chars': 'Repeats the same character',
+    'predictable Word+Digits pattern': 'A word followed by numbers is easy to guess',
+    'PDF truncates after 127 bytes': 'Too long — PDF passwords only use the first 127 characters'
+  };
+
+  function plainWarnings(w) {
+    return String(w || '').split('; ').filter(Boolean).map((x) => WARNING_TEXT[x] || x).join(' · ');
+  }
+
+  const PRESET_TEXT = {
+    pq42: '42 random characters (recommended)',
+    max127: '127 random characters (longest)',
+    clean32: '32 letters and numbers',
+    grouped: '6 groups of 6 (easy to read)',
+    phrase12: '12 random words',
+    phrase8: '8 random words (easier to type)'
+  };
+
+  function syncPresetTip() {
+    const opt = $('presetSelect').selectedOptions[0];
+    setTip($('presetSelect'), opt && opt.title ? opt.title : '', false);
   }
 
   function triggerDownloadBlob(blob, filename) {
@@ -2319,12 +2546,45 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
 
   function ratingBadgeInfo(rep) {
     if (!rep) return { cls: 'badge-neutral', text: 'Checking…' };
-    if (rep.is_vault) return { cls: 'badge-ok', text: 'Vault · ' + Math.round((rep.mem_kib || 65536) / 1024) + ' MiB' };
-    if (!rep.encrypted) return { cls: 'badge-neutral', text: 'Unencrypted' };
-    if (rep.rating === 'MAXIMUM') return { cls: 'badge-ok', text: 'AES-256 R=6' };
-    if (rep.rating === 'OUTDATED') return { cls: 'badge-warn', text: 'Legacy R=5' };
-    if (rep.rating === 'MODERATE') return { cls: 'badge-warn', text: 'AES-128' };
-    return { cls: 'badge-danger', text: rep.rating === 'BROKEN' ? 'RC4-40' : (rep.cfm || 'RC4') };
+    const tech = rep.algorithm || '';
+    if (rep.is_vault) return { cls: 'badge-ok', text: '.pdfvault', tip: tech || ('Vault · ' + Math.round((rep.mem_kib || 65536) / 1024) + ' MiB') };
+    if (!rep.encrypted) return { cls: 'badge-neutral', text: 'No password', tip: 'Unencrypted' };
+    if (rep.rating === 'MAXIMUM') return { cls: 'badge-ok', text: 'Has a password', tip: tech || 'AES-256 R=6' };
+    if (rep.rating === 'OUTDATED') return { cls: 'badge-warn', text: 'Older protection', tip: tech || 'Legacy R=5' };
+    if (rep.rating === 'MODERATE') return { cls: 'badge-warn', text: 'Older protection', tip: tech || 'AES-128' };
+    return { cls: 'badge-danger', text: 'Weak protection', tip: tech || (rep.rating === 'BROKEN' ? 'RC4-40' : (rep.cfm || 'RC4')) };
+  }
+
+  /* What a file's protection means, in plain words (Check tab) */
+  function plainProtection(rep) {
+    if (rep.is_vault) return { cls: 'badge-ok', text: 'Very strong', note: 'A .pdfvault file: extra-strong protection that only PDFVault can open.' };
+    if (!rep.encrypted) return { cls: 'badge-neutral', text: 'None', note: 'Anyone can open this file — it has no password.' };
+    switch (rep.rating) {
+      case 'MAXIMUM': return { cls: 'badge-ok', text: 'Strong', note: 'Modern encryption. Only someone with the password can open it.' };
+      case 'OUTDATED': return { cls: 'badge-warn', text: 'Outdated', note: 'An older method that lets attackers guess passwords quickly. Consider protecting it again.' };
+      case 'MODERATE': return { cls: 'badge-warn', text: 'Older', note: 'Older encryption. It\'s only safe if the password is long and random. Consider protecting it again.' };
+      case 'BROKEN': return { cls: 'badge-danger', text: 'Very weak', note: 'Very old encryption that can be broken in minutes, whatever the password. Protect it again.' };
+      default: return { cls: 'badge-danger', text: 'Weak', note: 'Old encryption with known weaknesses. Protect it again.' };
+    }
+  }
+
+  /* Decode the permission flags (/P) into the things that are NOT allowed */
+  function blockedActions(P) {
+    const has = (bit) => (P & (1 << (bit - 1))) !== 0;
+    const out = [];
+    if (!has(3)) out.push('printing');
+    else if (!has(12)) out.push('full-quality printing');
+    if (!has(5)) out.push('copying text & images');
+    if (!has(4)) {
+      out.push('editing');
+      if (!has(11)) out.push('adding or removing pages');
+    }
+    if (!has(6)) {
+      out.push('comments');
+      if (!has(9)) out.push('filling in forms');
+    }
+    if (!has(10)) out.push('screen readers');
+    return out;
   }
 
   function hasSensitiveDataInMemory() {
@@ -2364,11 +2624,11 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     if (idle >= IDLE_WIPE_MS) {
       $('idleBanner').classList.add('hidden');
       state.lastActivity = Date.now();
-      wipeAllRam('Session wiped after 5 minutes of inactivity.');
+      wipeAllRam('Cleared everything after 5 minutes of inactivity.');
       return;
     }
     const secs = Math.ceil((IDLE_WIPE_MS - idle) / 1000);
-    $('idleBannerText').textContent = 'Inactive — files, passwords and unsaved edits will be wiped in ' + secs + ' s.';
+    $('idleBannerText').textContent = 'Still there? Your files, passwords and unsaved edits will be cleared in ' + secs + ' s.';
     $('idleBanner').classList.remove('hidden');
   }
   state.idleTick = setInterval(idleTick, 1000);
@@ -2396,7 +2656,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
         }
       });
     }
-    return Promise.reject(new Error('WASM engine is not initialized yet.'));
+    return Promise.reject(new Error('Still starting up — try again in a moment.'));
   }
 
   async function rpc(cmd, payload) {
@@ -2469,7 +2729,8 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
   async function initEngineInner() {
     const statusEl = $('engineStatusText');
     statusEl.className = 'status-label';
-    statusEl.textContent = 'Verifying WASM…';
+    statusEl.textContent = 'Starting…';
+    statusEl.removeAttribute('data-tip');
 
     if (state.worker) {
       try { state.worker.terminate(); } catch (_) {}
@@ -2545,21 +2806,25 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     for (const pr of presets) {
       const opt = document.createElement('option');
       opt.value = String(pr.id);
-      opt.textContent = pr.label;
+      opt.textContent = PRESET_TEXT[pr.cli] || pr.label;
+      opt.title = pr.label;
       sel.appendChild(opt);
     }
     if (prevVal) sel.value = prevVal;
+    syncPresetTip();
 
     state.wasmSha256 = wasmSha256;
     state.ready = true;
     statusEl.className = 'status-label ready';
-    statusEl.textContent = 'Local · Verified';
+    statusEl.textContent = 'Ready · private';
+    statusEl.setAttribute('data-tip', 'Local · Verified: the WebAssembly engine\'s SHA-256 was checked before it started, and everything runs inside this browser tab');
 
     const shortHash = wasmSha256 ? wasmSha256.slice(0, 12) : 'ok';
-    $('footerMeta').textContent = 'Local execution · auto-wipes after 5m idle · wasm ' + shortHash;
+    $('footerMeta').setAttribute('data-tip', 'Local execution · auto-wipes after 5 min idle · wasm ' + shortHash);
     $('integrityBox').textContent =
-      'pdfvault.wasm SHA-256 (verified before load): ' + wasmSha256 + '\n' +
-      'Transport: zero uploads, no storage/cookies, strict CSP.';
+      'Before starting, PDFVault checked that its engine is exactly the published version.\n' +
+      'Engine fingerprint (pdfvault.wasm SHA-256): ' + wasmSha256 + '\n' +
+      'Nothing you open is uploaded or stored, and no cookies are used (strict Content-Security-Policy).';
     updateProtectButton();
   }
 
@@ -2598,10 +2863,10 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     setPwVisibility(false);
     if (state.decPwVisible) $('btnToggleDecPw').click();
 
-    $('inspectFileLabel').textContent = 'No file selected';
+    $('inspectFileLabel').textContent = 'No file chosen';
     $('btnInspectRun').disabled = true;
     $('inspectReportWrap').classList.add('hidden');
-    $('decryptFileLabel').textContent = 'No file selected';
+    $('decryptFileLabel').textContent = 'No file chosen';
     $('btnDecryptRun').disabled = true;
 
     syncKeyfileUi('protect');
@@ -2620,9 +2885,10 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     /* Terminate & respawn Worker so WASM linear memory is completely released */
     try {
       await initEngine();
-      setStatus($('protectStatus'), 'info', reasonMsg || 'Memory wiped and WASM worker restarted.');
+      setStatus($('protectStatus'), 'info', reasonMsg || 'Cleared all files and passwords from this tab.',
+        'Memory zeroed and the WebAssembly worker restarted.');
     } catch (err) {
-      setStatus($('protectStatus'), 'err', err.message || 'Failed to restart WASM engine.');
+      showError($('protectStatus'), err, 'Couldn\'t restart. Please reload the page.');
     }
   }
 
@@ -2687,19 +2953,24 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
 
     infoEl.textContent = '';
     const strong = document.createElement('strong');
-    strong.textContent = 'Keyfile';
+    strong.textContent = 'Key file';
+    strong.className = 'tip-text';
     infoEl.appendChild(strong);
     if (kf) {
-      infoEl.appendChild(document.createTextNode(' · ' + kf.name + ' (' + formatBytes(kf.bytes.length) + ')'));
+      infoEl.appendChild(document.createTextNode(': ' + kf.name + ' (' + formatBytes(kf.bytes.length) + ')' +
+        (scope === 'protect' ? ' — you\'ll need this exact file to open it' : '')));
       clearBtn.classList.remove('hidden');
     } else {
       infoEl.appendChild(document.createTextNode(
         scope === 'protect'
-          ? ' (optional 2FA) — mix any file with your password'
-          : ' (optional) — attach if file used 2FA'
+          ? ' (optional): also require a file to open it, like a second key'
+          : ' (optional): add it if the file was protected with one'
       ));
       clearBtn.classList.add('hidden');
     }
+    infoEl.setAttribute('data-tip', scope === 'protect'
+      ? 'Keyfile (optional 2FA): your password is mixed with the file\'s SHA-256, so the password alone won\'t open it'
+      : 'Keyfile (optional): attach it if the file used 2FA');
 
     if (scope === 'protect') updateProtectButton();
   }
@@ -2727,6 +2998,9 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
   wireKeyfile('protect', 'btnProtectKfPick', 'btnProtectKfClear', 'protectKfInput');
   wireKeyfile('inspect', 'btnInspectKfPick', 'btnInspectKfClear', 'inspectKfInput');
   wireKeyfile('decrypt', 'btnDecryptKfPick', 'btnDecryptKfClear', 'decryptKfInput');
+  syncKeyfileUi('protect');
+  syncKeyfileUi('inspect');
+  syncKeyfileUi('decrypt');
 
   $('btnProtectKfGen').addEventListener('click', async () => {
     if (!state.ready) return;
@@ -2738,9 +3012,11 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
       state.protectKf = { name, bytes };
       syncKeyfileUi('protect');
       triggerDownload(bytes, name);
-      setStatus($('protectStatus'), 'info', 'Generated 256-bit keyfile (' + name + ') and attached it. Keep this file safe — both password and keyfile are required to unlock.');
+      setStatus($('protectStatus'), 'info',
+        'Made a key file (' + name + '), downloaded it and added it here. Keep it safe: you\'ll need both the password and this file to open your PDF.',
+        'Generated a random 256-bit keyfile (' + name + ') and attached it');
     } catch (err) {
-      setStatus($('protectStatus'), 'err', err.message || 'Could not generate keyfile.');
+      showError($('protectStatus'), err, 'Couldn\'t make a key file.');
     }
   });
 
@@ -2769,6 +3045,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     $('vaultBox').classList.toggle('active', vault);
     $('vaultCostSelect').disabled = !vault;
     updateProtectButton();
+    if (state.lastAnalysis) renderAnalysis(state.lastAnalysis);
   }
 
   function updateProtectButton() {
@@ -2786,35 +3063,40 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     if (state.queue.length >= 2) {
       $('btnCombineOnly').textContent = 'Combine ' + state.queue.length + ' files (no password)';
     } else if (state.queue.length === 1 && state.queue[0].isImage) {
-      $('btnCombineOnly').textContent = 'Save image as PDF';
+      $('btnCombineOnly').textContent = 'Save picture as PDF';
     } else {
       $('btnCombineOnly').textContent = 'Combine without password';
     }
 
     if (state.busy) {
-      $('btnProtect').textContent = vault ? 'Encrypting (Argon2id)…' : 'Encrypting…';
+      $('btnProtect').textContent = 'Protecting…';
     } else if (batch) {
       $('btnProtect').textContent = vault
         ? 'Protect ' + state.queue.length + ' files (.pdfvault)'
         : 'Protect ' + state.queue.length + ' PDFs';
     } else if (state.queue.length > 1) {
       $('btnProtect').textContent = vault
-        ? 'Combine & wrap (' + state.queue.length + ' files)'
+        ? 'Combine & save as .pdfvault (' + state.queue.length + ' files)'
         : 'Combine & protect (' + state.queue.length + ' files)';
     } else {
-      $('btnProtect').textContent = vault ? 'Create .pdfvault' : 'Protect PDF';
+      $('btnProtect').textContent = vault ? 'Save as .pdfvault' : 'Protect PDF';
     }
 
-    $('actionHint').textContent = vault
-      ? 'Argon2id (' + Math.round(cost.memKib / 1024) + ' MiB, ' + cost.tCost + ' passes) + AES-256-GCM'
-      : 'PDF 2.0 AES-256 (V=5, R=6)';
+    const vaultTech = 'Argon2id (' + Math.round(cost.memKib / 1024) + ' MiB, ' + cost.tCost + ' passes) + AES-256-GCM';
+    $('actionHint').textContent = vault ? '.pdfvault file (extra protection)' : 'Standard PDF password';
+    setTip($('actionHint'), vault ? vaultTech : 'PDF 2.0 AES-256 (V=5, R=6)');
+    const costOpt = $('vaultCostSelect').selectedOptions[0];
+    setTip($('vaultCostSelect'), costOpt ? costOpt.title : '', false);
 
     if (vault) {
-      $('protectNote').textContent = 'Opens only in PDFVault' + (state.protectKf ? ' (password + keyfile)' : '');
+      $('protectNote').textContent = 'Opens only in PDFVault' + (state.protectKf ? ', with the password and key file' : '');
+      setTip($('protectNote'), '.pdfvault container: ' + vaultTech + (state.protectKf ? ' · keyfile 2FA' : ''));
     } else if (state.protectKf) {
-      $('protectNote').textContent = 'Keyfile active — unlock in PDFVault with password + keyfile';
+      $('protectNote').textContent = 'Opens only in PDFVault, with the password and key file';
+      setTip($('protectNote'), 'Keyfile active: the PDF password is derived from password + keyfile (SHA-256), so other PDF apps can\'t open it');
     } else {
-      $('protectNote').textContent = 'Standard PDF 2.0 compatible with Preview & Acrobat';
+      $('protectNote').textContent = 'Opens in any PDF app with the password';
+      setTip($('protectNote'), 'Standard PDF 2.0 (AES-256, R=6): compatible with Preview, Acrobat, Chrome, Firefox and Edge');
     }
 
     let totalPages = 0;
@@ -2850,17 +3132,21 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
       const sub = document.createElement('div');
       sub.className = 'file-sub';
 
-      const bInfo = item.isImage ? { cls: 'badge-neutral', text: 'Image' } : ratingBadgeInfo(item.inspect);
+      const bInfo = item.isImage
+        ? { cls: 'badge-neutral', text: 'Picture', tip: 'Image converted to a JPEG page (EXIF stripped)' }
+        : ratingBadgeInfo(item.inspect);
       const badge = document.createElement('span');
-      badge.className = 'badge ' + bInfo.cls;
-      badge.textContent = item.inspectErr ? 'Error' : bInfo.text;
+      badge.className = 'badge ' + (item.inspectErr ? 'badge-danger' : bInfo.cls);
+      badge.textContent = item.inspectErr ? 'Can\'t read' : bInfo.text;
+      setTip(badge, item.inspectErr ? plainError(item.inspectErr) + ' (' + item.inspectErr + ')' : bInfo.tip, false);
       sub.appendChild(badge);
 
       const infoSpan = document.createElement('span');
+      const pc = item.inspect ? item.inspect.page_count : -1;
       const pgLabel = item.isImage
-        ? (item.imgDims + ' · 1 pg')
-        : (item.inspect && item.inspect.page_count >= 0
-          ? item.inspect.page_count + ' pg'
+        ? (item.imgDims + ' · 1 page')
+        : (pc >= 0
+          ? pc + (pc === 1 ? ' page' : ' pages')
           : (item.inspect && item.inspect.encrypted ? 'locked' : '…'));
       infoSpan.textContent = formatBytes(item.size) + ' · ' + pgLabel;
       sub.appendChild(infoSpan);
@@ -2873,9 +3159,10 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
       pgWrap.className = 'file-field';
       const pgLbl = document.createElement('label');
       pgLbl.textContent = 'Pages';
+      setTip(pgLbl, 'Page ranges like 1-3, 5, 7-end (or 3-1 to reverse). Leave empty for all pages.');
       const pgInp = document.createElement('input');
       pgInp.type = 'text';
-      pgInp.placeholder = item.isImage ? '1 page' : 'all (1-3, 5)';
+      pgInp.placeholder = item.isImage ? '1 page' : 'All (or e.g. 1-3, 5)';
       pgInp.disabled = !!item.isImage;
       pgInp.value = item.pages;
       pgInp.addEventListener('input', () => { item.pages = pgInp.value; });
@@ -2887,13 +3174,14 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
       ukWrap.className = 'file-field';
       const ukLbl = document.createElement('label');
       const needsUnlock = item.inspect && item.inspect.encrypted;
-      ukLbl.textContent = needsUnlock ? 'Source password' : 'Unlock';
+      ukLbl.textContent = needsUnlock ? 'Its password' : 'Password';
+      setTip(ukLbl, needsUnlock ? 'Source password: this file is encrypted, so PDFVault needs its current password to read it' : '');
       const ukInp = document.createElement('input');
       ukInp.type = 'password';
       ukInp.className = 'mono';
       ukInp.autocomplete = 'off';
       ukInp.spellcheck = false;
-      ukInp.placeholder = needsUnlock ? 'Required' : 'None';
+      ukInp.placeholder = needsUnlock ? 'Needed to open it' : 'Not needed';
       ukInp.disabled = !needsUnlock && !item.unlockPassword;
       ukInp.value = item.unlockPassword;
       ukInp.addEventListener('input', () => { item.unlockPassword = ukInp.value; });
@@ -2971,7 +3259,8 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
           imgDims = conv.imgW + '×' + conv.imgH;
           initialInspect = { encrypted: false, is_vault: false, page_count: 1, rating: 'IMAGE' };
         } catch (err) {
-          setStatus($('protectStatus'), 'err', 'Could not decode image "' + file.name + '": ' + (err && err.message ? err.message : err));
+          setStatus($('protectStatus'), 'err', 'Couldn\'t read the picture "' + file.name + '".',
+            'Could not decode image: ' + (err && err.message ? err.message : err));
           continue;
         }
       } else {
@@ -3048,11 +3337,14 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     if (!a || a.byte_len === 0) {
       prog.value = 0;
       prog.className = 'meter-progress';
-      lbl.textContent = 'No password';
-      bitsEl.textContent = '0 bits';
-      timesEl.textContent = 'AES-256 R=6 · Argon2id estimate';
+      lbl.textContent = 'No password yet';
+      setTip(lbl, '');
+      bitsEl.textContent = '';
+      timesEl.textContent = 'Type or generate a password to see how strong it is.';
+      setTip(timesEl, '');
       warnEl.classList.add('hidden');
       warnEl.textContent = '';
+      setTip(warnEl, '');
       return;
     }
 
@@ -3062,18 +3354,29 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     else if (a.effective_bits >= 60) cls += ' c-warn';
     prog.className = cls;
 
-    lbl.textContent = a.label;
-    bitsEl.textContent = '~' + a.effective_bits + ' bits · ' + a.byte_len + ' B';
+    lbl.textContent = strengthLabel(a.effective_bits);
+    setTip(lbl, '~' + a.effective_bits + ' bits of entropy · ' + a.byte_len + ' bytes');
+    const chars = Array.from($('pwInput').value).length || a.byte_len;
+    bitsEl.textContent = chars + (chars === 1 ? ' character' : ' characters');
+
     const cost = getVaultCost();
-    timesEl.textContent = 'PDF R=6: ' + formatCrackTime(a.effective_bits, PDF_R6_GUESSES_PER_SEC) +
-      '  ·  Vault (' + Math.round(cost.memKib / 1024) + ' MiB): ' +
-      formatCrackTime(a.effective_bits, vaultGuessesPerSec(cost.memKib, cost.tCost));
+    const vaultGps = vaultGuessesPerSec(cost.memKib, cost.tCost);
+    const vault = $('optVaultMode').checked;
+    timesEl.textContent = 'Time to guess it: ' +
+      plainCrackTime(a.effective_bits, vault ? vaultGps : PDF_R6_GUESSES_PER_SEC) +
+      (vault ? ' (as a .pdfvault file)' : '');
+    setTip(timesEl, 'PDF R=6: ' + formatCrackTime(a.effective_bits, PDF_R6_GUESSES_PER_SEC) +
+      '  ·  Vault (' + Math.round(cost.memKib / 1024) + ' MiB, ' + cost.tCost + ' passes): ' +
+      formatCrackTime(a.effective_bits, vaultGps) +
+      '. Assumes an 8-GPU cracking rig (~1,000,000 guesses/s against PDF R=6).');
 
     if (a.warnings) {
-      warnEl.textContent = a.warnings;
+      warnEl.textContent = plainWarnings(a.warnings);
+      setTip(warnEl, a.warnings);
       warnEl.classList.remove('hidden');
     } else {
       warnEl.textContent = '';
+      setTip(warnEl, '');
       warnEl.classList.add('hidden');
     }
   }
@@ -3108,12 +3411,14 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
       renderAnalysis(res.analysis);
       state.genPwUnsaved = !state.pwVisible;
       setStatus($('protectStatus'), 'info', state.pwVisible
-        ? 'Generated password shown above — store it in your password manager before protecting.'
-        : 'Generated password (hidden). Copy it into your password manager — you will need it to open the file.');
+        ? 'New password shown above. Save it in your password manager before you protect the file.'
+        : 'New password made (it\'s hidden). Copy it into your password manager — you\'ll need it to open the file.');
     } catch (err) {
-      setStatus($('protectStatus'), 'err', err.message);
+      showError($('protectStatus'), err, 'Couldn\'t generate a password.');
     }
   });
+
+  $('presetSelect').addEventListener('change', syncPresetTip);
 
   async function writeClipboardText(text) {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -3147,7 +3452,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     }
     const ok = await writeClipboardText(pw);
     if (!ok) {
-      setStatus($('protectStatus'), 'err', 'Clipboard blocked. Toggle Show to copy manually.');
+      setStatus($('protectStatus'), 'err', 'Couldn\'t copy. Press Show and copy it yourself.');
       return;
     }
     state.genPwUnsaved = false;
@@ -3156,14 +3461,14 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     clearClipboardTimers();
     const btn = $('btnCopyPw');
     let secs = 30;
-    btn.textContent = 'Copied (' + secs + 's)';
+    btn.textContent = 'Copied · clears in ' + secs + 's';
     state.clipCountdown = setInterval(() => {
       secs--;
-      if (secs > 0) btn.textContent = 'Copied (' + secs + 's)';
+      if (secs > 0) btn.textContent = 'Copied · clears in ' + secs + 's';
     }, 1000);
     state.clipTimer = setTimeout(async () => {
       clearClipboardTimers();
-      btn.textContent = 'Copy (30s)';
+      btn.textContent = 'Copy';
       try { await writeClipboardText(''); } catch (_) {}
       state.clipHoldsSecret = false;
     }, 30000);
@@ -3172,6 +3477,17 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
   /* ---------- Protect & Combine Execution ---------- */
 
   $('optVaultMode').addEventListener('change', syncOutputNameExtension);
+
+  /* Full-quality printing includes printing (the engine sets both flags), so the boxes must agree */
+  function syncPrintPerms(changed) {
+    const low = $('permPrintLow');
+    const high = $('permPrintHigh');
+    if (changed === high && high.checked) low.checked = true;
+    if (!low.checked) high.checked = false;
+    high.disabled = !low.checked;
+  }
+  $('permPrintLow').addEventListener('change', (e) => syncPrintPerms(e.target));
+  $('permPrintHigh').addEventListener('change', (e) => syncPrintPerms(e.target));
   $('vaultCostSelect').addEventListener('change', () => {
     updateProtectButton();
     if (state.lastAnalysis) renderAnalysis(state.lastAnalysis);
@@ -3208,11 +3524,11 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     const cost = getVaultCost();
 
     if (!pw && !hasKf) {
-      setStatus($('protectStatus'), 'err', 'Enter a password or attach a keyfile.');
+      setStatus($('protectStatus'), 'err', 'Type a password (or add a key file).');
       return;
     }
     if (pw !== confirmPw) {
-      setStatus($('protectStatus'), 'err', 'Passwords do not match.');
+      setStatus($('protectStatus'), 'err', 'The two passwords don\'t match.');
       return;
     }
     if (state.genPwUnsaved && pw) {
@@ -3228,7 +3544,9 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
       renderAnalysis(analysis);
       if (aiGate && analysis.effective_bits < 100) {
         setStatus($('protectStatus'), 'err',
-          'Password is ~' + analysis.effective_bits + ' bits (below 100-bit minimum). Generate a stronger password, attach a keyfile, or uncheck the minimum.');
+          'This password isn\'t strong enough (it\'s rated ' + strengthLabel(analysis.effective_bits) + '). Press Generate for a strong one, ' +
+          'make it longer, or add a key file. To use it anyway, untick "Require a strong password".',
+          'Password is ~' + analysis.effective_bits + ' bits (below the 100-bit minimum)');
         return;
       }
     }
@@ -3240,15 +3558,16 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
       const oa = await rpc('analyze', { password: ownerPw });
       if (oa.effective_bits < 100) {
         setStatus($('protectStatus'), 'err',
-          'Owner password is only ~' + oa.effective_bits + ' bits, and it also opens the PDF with full access. ' +
-          'Leave it blank (a random 256-bit key is used) or make it as strong as the open password.');
+          'The password to change the limits is too weak, and it can also open the file with no limits. ' +
+          'Leave it blank (a random one is used) or make it as strong as the main password.',
+          'Owner password is only ~' + oa.effective_bits + ' bits, and it also opens the PDF with full access');
         return;
       }
     }
 
     for (const it of state.queue) {
       if (it.inspect && it.inspect.encrypted && !it.unlockPassword) {
-        setStatus($('protectStatus'), 'err', '"' + it.name + '" is locked. Enter its source password in the list.');
+        setStatus($('protectStatus'), 'err', '"' + it.name + '" has a password. Type it next to the file in the list.');
         return;
       }
     }
@@ -3281,8 +3600,11 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     state.busy = true;
     updateProtectButton();
     setStatus($('protectStatus'), 'info', vaultMode
-      ? 'Deriving Argon2id (' + Math.round(cost.memKib / 1024) + ' MiB, ' + cost.tCost + ' passes) + AES-256-GCM…'
-      : 'Encrypting with PDF 2.0 AES-256 (R=6)…');
+      ? 'Protecting… .pdfvault files take a few seconds on purpose — that\'s what makes them hard to crack.'
+      : 'Protecting…',
+      vaultMode
+        ? 'Deriving Argon2id (' + Math.round(cost.memKib / 1024) + ' MiB, ' + cost.tCost + ' passes) + AES-256-GCM…'
+        : 'Encrypting with PDF 2.0 AES-256 (R=6)…');
 
     try {
       if (batch) {
@@ -3292,7 +3614,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
         const usedNames = new Set();
         for (let i = 0; i < state.queue.length; i++) {
           const it = state.queue[i];
-          setStatus($('protectStatus'), 'info', 'Processing ' + (i + 1) + '/' + state.queue.length + ': ' + it.name + '…');
+          setStatus($('protectStatus'), 'info', 'Protecting ' + (i + 1) + ' of ' + state.queue.length + ': ' + it.name + '…');
           const res = await rpc('combine', {
             inputs: [{
               bytes: it.bytes,
@@ -3317,9 +3639,13 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
         }
         for (const o of outputs) zeroU8(o.bytes);
         setStatus($('protectStatus'), 'ok',
-          'Saved ' + savedAs + ' (' + outputs.length + ' file' + (outputs.length === 1 ? '' : 's') + ' · ' + totalPages + ' pages' +
+          'Done! Saved ' + savedAs + ' — ' + outputs.length + ' file' + (outputs.length === 1 ? '' : 's') + ', ' +
+          totalPages + ' page' + (totalPages === 1 ? '' : 's') + '.' +
+          (hasKf ? ' Opening ' + (outputs.length === 1 ? 'it' : 'them') + ' needs the key file too.' : ''),
+          outputs.length + ' file(s) · ' + totalPages + ' pages' +
           (sanitized > 0 ? ' · ' + sanitized + ' metadata/active entries stripped' : '') +
-          (hasKf ? ' · 2FA keyfile' : '') + ').');
+          (vaultMode ? ' · Argon2id ' + Math.round(cost.memKib / 1024) + ' MiB + AES-256-GCM' : ' · AES-256 R=6') +
+          (hasKf ? ' · 2FA keyfile' : ''));
       } else {
         const res = await rpc('combine', {
           inputs: state.queue.map((it) => ({
@@ -3345,14 +3671,18 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
         parts.push(vaultMode ? ('Argon2id ' + res.info.vault_mem_mib + ' MiB + GCM') : 'AES-256 R=6');
         if (res.info.used_keyfile) parts.push('keyfile 2FA');
 
-        setStatus($('protectStatus'), 'ok', 'Saved ' + outName + ' (' + parts.join(' · ') + ').');
+        const pages = res.info.total_pages;
+        setStatus($('protectStatus'), 'ok',
+          'Done! Saved ' + outName + ' — ' + pages + ' page' + (pages === 1 ? '' : 's') + ', ' + formatBytes(res.info.out_len) + '.' +
+          (res.info.used_keyfile ? ' Opening it needs the key file too.' : ''),
+          parts.join(' · '));
       }
 
       if ($('optAutoClear').checked) {
         wipeProtectSecrets();
       }
     } catch (err) {
-      setStatus($('protectStatus'), 'err', err.message || 'Protection failed.');
+      showError($('protectStatus'), err, 'Couldn\'t protect the file.');
     } finally {
       state.busy = false;
       updateProtectButton();
@@ -3366,7 +3696,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
 
     for (const it of state.queue) {
       if (it.inspect && it.inspect.encrypted && !it.unlockPassword) {
-        setStatus($('protectStatus'), 'err', '"' + it.name + '" is locked. Enter its source password in the list.');
+        setStatus($('protectStatus'), 'err', '"' + it.name + '" has a password. Type it next to the file in the list.');
         return;
       }
     }
@@ -3386,7 +3716,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
 
     state.busy = true;
     updateProtectButton();
-    setStatus($('protectStatus'), 'info', 'Combining locally into PDF…');
+    setStatus($('protectStatus'), 'info', 'Combining…');
     try {
       const res = await rpc('combine', {
         inputs: state.queue.map((it) => ({
@@ -3405,9 +3735,12 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
       if (res.info.deduped_streams > 0) parts.push(res.info.deduped_streams + ' deduped');
       if (res.info.sanitized_items > 0) parts.push(res.info.sanitized_items + ' stripped');
       parts.push('unencrypted');
-      setStatus($('protectStatus'), 'ok', 'Saved ' + outName + ' (' + parts.join(' · ') + ').');
+      const pages = res.info.total_pages;
+      setStatus($('protectStatus'), 'ok',
+        'Done! Saved ' + outName + ' — ' + pages + ' page' + (pages === 1 ? '' : 's') + ', ' + formatBytes(res.info.out_len) + '. It has no password.',
+        parts.join(' · '));
     } catch (err) {
-      setStatus($('protectStatus'), 'err', err.message || 'Combine failed.');
+      showError($('protectStatus'), err, 'Couldn\'t combine the files.');
     } finally {
       state.busy = false;
       updateProtectButton();
@@ -3419,7 +3752,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
   async function runInspect(ev) {
     if (ev) ev.preventDefault();
     if (!state.ready || !state.inspectFile) return;
-    setStatus($('inspectStatus'), 'info', 'Inspecting…');
+    setStatus($('inspectStatus'), 'info', 'Checking…');
     $('inspectReportWrap').classList.add('hidden');
     try {
       const rep = await rpc('inspect', {
@@ -3432,43 +3765,55 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
       const dl = $('inspectReport');
       dl.textContent = '';
 
-      const addRow = (k, v, badgeCls) => {
+      /* Plain value on screen; the technical value is on hover */
+      const addRow = (k, v, badgeCls, tip) => {
         const dt = document.createElement('dt');
         dt.textContent = k;
         const dd = document.createElement('dd');
-        if (badgeCls) {
-          const b = document.createElement('span');
-          b.className = 'badge ' + badgeCls;
-          b.textContent = v;
-          dd.appendChild(b);
-        } else {
-          dd.textContent = v;
-        }
+        const span = document.createElement('span');
+        span.textContent = v;
+        if (badgeCls) span.className = 'badge ' + badgeCls;
+        if (tip && tip !== v) setTip(span, tip, !badgeCls);
+        dd.appendChild(span);
         dl.appendChild(dt);
         dl.appendChild(dd);
       };
 
-      const bInfo = ratingBadgeInfo(rep);
+      const prot = plainProtection(rep);
       addRow('File', state.inspectFile.name + ' (' + formatBytes(state.inspectFile.size) + ')');
-      addRow('Status', rep.rating || 'UNKNOWN', bInfo.cls);
-      addRow('Cipher', rep.algorithm || 'None');
-      addRow('Format', rep.is_vault ? 'PDFVault v1 (.pdfvault)' : 'PDF ' + (rep.pdf_version || '?'));
+      addRow('Protection', prot.text, prot.cls,
+        'Cipher: ' + (rep.algorithm || 'None') + ' · Status: ' + (rep.rating || 'UNKNOWN'));
+      addRow('What this means', prot.note);
+      addRow('File type', rep.is_vault ? '.pdfvault file' : 'PDF',
+        null, rep.is_vault ? 'PDFVault v1 (.pdfvault)' : 'PDF ' + (rep.pdf_version || '?'));
       if (!rep.is_vault) {
-        addRow('Pages', rep.page_count >= 0 ? String(rep.page_count) : 'Locked (enter password above)');
-        addRow('Metadata', rep.encrypted ? (rep.encrypt_metadata ? 'Encrypted' : 'Plaintext') : 'Plaintext');
+        addRow('Pages', rep.page_count >= 0 ? String(rep.page_count) : 'Hidden until you type the password above');
+        if (rep.encrypted) {
+          addRow('Title & author', rep.encrypt_metadata ? 'Hidden without the password' : 'Readable without the password',
+            null, 'Metadata: ' + (rep.encrypt_metadata ? 'Encrypted' : 'Plaintext'));
+        }
+        if (rep.encrypted && typeof rep.p_value === 'number') {
+          const blocked = blockedActions(rep.p_value);
+          addRow('Limits', blocked.length ? 'Not allowed: ' + blocked.join(', ') : 'None — everything is allowed',
+            null, 'Permissions: ' + (rep.permissions || '') + ' (P = ' + rep.p_value + ')');
+        }
       } else {
-        addRow('KDF', Math.round(rep.mem_kib / 1024) + ' MiB RAM · ' + rep.t_cost + ' passes · ' + rep.lanes + ' lane');
-        addRow('Payload', formatBytes(rep.payload_len || 0));
+        const factor = Math.round(((rep.mem_kib || 65536) * (rep.t_cost || 4)) / (65536 * 4) * 10) / 10;
+        addRow('Strength setting', factor <= 1 ? 'Standard' : factor + '× harder to crack than standard', null,
+          'KDF: ' + Math.round(rep.mem_kib / 1024) + ' MiB RAM · ' + rep.t_cost + ' passes · ' + rep.lanes +
+          ' lane · payload ' + formatBytes(rep.payload_len || 0));
       }
-      if (rep.permissions) addRow('Permissions', rep.permissions);
       if (rep.password_status) {
         const ok = rep.password_status.startsWith('VALID');
-        addRow('Password', rep.password_status, ok ? 'badge-ok' : 'badge-danger');
+        const txt = !ok ? 'Wrong password'
+          : (/owner/i.test(rep.password_status) ? 'Correct — it\'s the owner password (opens it with no limits)' : 'Correct');
+        addRow('Password test', txt, ok ? 'badge-ok' : 'badge-danger', 'Password: ' + rep.password_status);
       }
 
+      $('btnSendToProtect').textContent = (rep.encrypted || rep.is_vault) ? 'Protect it again →' : 'Add a password →';
       $('inspectReportWrap').classList.remove('hidden');
     } catch (err) {
-      setStatus($('inspectStatus'), 'err', err.message || 'Inspect failed.');
+      showError($('inspectStatus'), err, 'Couldn\'t check this file.');
     }
   }
 
@@ -3520,12 +3865,12 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     const pw = $('decryptPw').value;
     const kf = state.decryptKf;
     if (!pw && !kf) {
-      setStatus($('decryptStatus'), 'err', 'Enter the password or attach the keyfile.');
+      setStatus($('decryptStatus'), 'err', 'Type the password (or add the key file).');
       return;
     }
     state.busy = true;
     $('btnDecryptRun').disabled = true;
-    setStatus($('decryptStatus'), 'info', 'Unlocking locally…');
+    setStatus($('decryptStatus'), 'info', 'Unlocking…');
     try {
       const res = await rpc('decrypt', {
         bytes: state.decryptFile.bytes,
@@ -3535,11 +3880,13 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
       const outName = stripExt(state.decryptFile.name) + '_unlocked.pdf';
       triggerDownload(new Uint8Array(res.bytes), outName);
       setStatus($('decryptStatus'), 'ok',
-        'Unlocked ' + outName + ' (' + formatBytes(res.info.out_len) + ' · ' + res.info.role + ').');
+        'Done! Saved ' + outName + ' — a copy with no password.' +
+        (res.info.role === 'owner' ? ' (You used the owner password.)' : ''),
+        'Decrypted · ' + formatBytes(res.info.out_len) + ' · ' + res.info.role);
       $('decryptPw').value = '';
       if (state.decPwVisible) $('btnToggleDecPw').click();
     } catch (err) {
-      setStatus($('decryptStatus'), 'err', err.message || 'Incorrect password/keyfile or corrupted file.');
+      showError($('decryptStatus'), err, 'Wrong password or key file, or the file is damaged.');
     } finally {
       state.busy = false;
       $('btnDecryptRun').disabled = !state.decryptFile;
@@ -3580,6 +3927,9 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     switchTab,
     bindDropzone,
     setStatus,
+    setTip,
+    plainError,
+    showError,
     triggerDownload,
     triggerDownloadBlob,
     registerSensitiveProbe: (fn) => { if (typeof fn === 'function') state.sensitiveProbes.push(fn); },
@@ -3599,8 +3949,10 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
   initEngine().catch((err) => {
     const statusEl = $('engineStatusText');
     statusEl.className = 'status-label err';
-    statusEl.textContent = 'WASM Error';
-    setStatus($('protectStatus'), 'err', 'WASM initialization failed: ' + (err.message || err));
+    statusEl.textContent = 'Couldn\'t start';
+    const raw = 'WASM initialization failed: ' + ((err && err.message) || err);
+    statusEl.setAttribute('data-tip', raw);
+    setStatus($('protectStatus'), 'err', 'PDFVault couldn\'t start. ' + plainError((err && err.message) || String(err)), raw);
   });
 })();
 
@@ -3872,7 +4224,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
 
   function updateCounters() {
     const pageCount = st.pageBoxes.length || 1;
-    $('signPageLabel').textContent = 'Page ' + (st.pageIndex + 1) + ' / ' + pageCount;
+    $('signPageLabel').textContent = 'Page ' + (st.pageIndex + 1) + ' of ' + pageCount;
     $('btnPagePrev').disabled = st.pageIndex <= 0;
     $('btnPageNext').disabled = st.pageIndex >= pageCount - 1;
     const totalEdits = st.annotations.length;
@@ -3929,11 +4281,13 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
   function syncSaveLabel() {
     const btn = $('btnSignSave');
     if (st.source) {
-      btn.textContent = st.source.isVault ? 'Save (.pdfvault)' : 'Save (password-protected)';
-      btn.title = 'Keeps the same password as the file you opened';
+      btn.textContent = st.source.isVault ? 'Save (.pdfvault, same password)' : 'Save (keeps its password)';
+      App.setTip(btn, st.source.isVault
+        ? 'Re-wraps the signed copy in its Argon2id vault with the same password'
+        : 'Re-encrypts the signed copy with AES-256 (R=6), the same password and the same permissions', false);
     } else {
       btn.textContent = 'Save PDF';
-      btn.title = '';
+      App.setTip(btn, '', false);
     }
   }
 
@@ -3941,18 +4295,23 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
   function syncRedactAvailability() {
     const b = $('btnToolRedact');
     b.disabled = !st.pdfDoc;
-    b.title = st.pdfDoc
-      ? 'Permanently removes everything under the box (the page is converted to an image)'
-      : 'Redaction needs page rendering — open the hosted app (pdf.prius.observer) to redact';
+    if (st.pdfDoc) {
+      b.removeAttribute('title');
+      App.setTip(b, 'Redact: permanently removes everything under the box (the page is converted to an image)', false);
+    } else {
+      /* Disabled buttons get no hover events, so use the browser's own tooltip here */
+      App.setTip(b, '', false);
+      b.title = 'Black out only works on the website (pdf.prius.observer), not in the offline file.';
+    }
   }
 
   async function openSignFile(file) {
     if (!file) return;
     if (!App.isReady()) {
-      App.setStatus($('signStatus'), 'err', 'WASM engine is still loading — try again in a moment.');
+      App.setStatus($('signStatus'), 'err', 'Still starting up — try again in a moment.');
       return;
     }
-    App.setStatus($('signStatus'), 'info', 'Loading ' + file.name + ' locally…');
+    App.setStatus($('signStatus'), 'info', 'Opening ' + file.name + '…');
     st.source = null;
     st.pendingReport = null;
     try {
@@ -3973,12 +4332,12 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
         $('signUnlockBar').classList.remove('hidden');
         $('signUnlockPw').value = '';
         $('signUnlockPw').focus();
-        App.setStatus($('signStatus'), 'info', '"' + file.name + '" is encrypted (' + rep.algorithm + '). Enter its password above to unlock for editing.');
+        App.setStatus($('signStatus'), 'info', '"' + file.name + '" has a password. Type it above to open it.', 'Encrypted: ' + rep.algorithm);
         return;
       }
       await loadUnlockedPdf(bytes, file.name);
     } catch (err) {
-      App.setStatus($('signStatus'), 'err', err.message || 'Could not open PDF.');
+      App.showError($('signStatus'), err, 'Couldn\'t open this file.');
     }
   }
 
@@ -3986,10 +4345,10 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     if (!st.rawFileBytes) return;
     const pw = $('signUnlockPw').value;
     if (!pw) {
-      App.setStatus($('signStatus'), 'err', 'Enter the password to unlock this file.');
+      App.setStatus($('signStatus'), 'err', 'Type the file\'s password first.');
       return;
     }
-    App.setStatus($('signStatus'), 'info', 'Unlocking locally in WebAssembly…');
+    App.setStatus($('signStatus'), 'info', 'Opening…');
     try {
       const res = await App.rpc('decrypt', { bytes: st.rawFileBytes, password: pw });
       const rep = st.pendingReport || {};
@@ -4011,10 +4370,11 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
         throw loadErr;
       }
       st.pendingReport = null;
-      App.setStatus($('signStatus'), 'info', 'Unlocked. Saving keeps it protected with the same password' +
-        (st.source.isVault ? ' (re-wrapped in its Argon2id vault).' : ' (AES-256).'));
+      App.setStatus($('signStatus'), 'info', 'Opened. When you save, it keeps the same password' +
+        (st.source.isVault ? ' and stays a .pdfvault file.' : '.'),
+        st.source.isVault ? 'Saving re-wraps it in its Argon2id vault' : 'Saving re-encrypts it with AES-256 (R=6)');
     } catch (err) {
-      App.setStatus($('signStatus'), 'err', err.message || 'Incorrect password.');
+      App.showError($('signStatus'), err, 'Wrong password.');
     }
   }
 
@@ -4049,7 +4409,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
         await page.render({ canvasContext: pctx, viewport: vp }).promise;
       } catch (err) {
         if (tok !== renderToken) return;
-        App.setStatus($('signStatus'), 'err', 'Page preview error: ' + (err && err.message ? err.message : err));
+        App.setStatus($('signStatus'), 'err', 'Couldn\'t show this page.', 'Page preview error: ' + (err && err.message ? err.message : err));
       }
     } else {
       /* Offline standalone fallback sheet guide */
@@ -4454,7 +4814,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
       st.annotations.push(copy);
     }
     updateCounters();
-    App.setStatus($('signStatus'), 'info', 'Copied selected item to all ' + st.pageBoxes.length + ' pages.');
+    App.setStatus($('signStatus'), 'info', 'Copied it to all ' + st.pageBoxes.length + ' pages.');
   });
 
   function deleteSelected() {
@@ -4530,14 +4890,16 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
   $('btnToolWhiteout').addEventListener('click', () => {
     placeAnnotation({ kind: 'rect', w: 140, h: 22, rgb: 0xffffff });
     App.setStatus($('signStatus'), 'info',
-      'Cover box hides text visually only — the text underneath stays in the PDF and can still be copied. Use Redact to remove it permanently.');
+      'White-out only hides things visually — the text underneath is still in the file and can be copied. To remove something for good, use Black out.',
+      'Cover box: a visual overlay only; the original content stays in the PDF');
   });
 
   $('btnToolRedact').addEventListener('click', () => {
     if (!st.pdfDoc) return;
     placeAnnotation({ kind: 'redact', w: 140, h: 22, rgb: 0x000000 });
     App.setStatus($('signStatus'), 'info',
-      'Redact: everything under the box is permanently removed on save. Pages with redactions are converted to images (their text is no longer selectable) and form fields are flattened.');
+      'Black out: everything under the box is removed for good when you save. Those pages become pictures (their text can\'t be selected anymore), and the file\'s fill-in form fields stop working.',
+      'Redact: pages with redactions are rendered to images (~200 dpi) and the interactive form (AcroForm) is removed');
   });
 
   $('btnSignUndo').addEventListener('click', () => {
@@ -4605,14 +4967,14 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     tray.classList.remove('hidden');
     const lbl = document.createElement('span');
     lbl.className = 'sign-inline-label';
-    lbl.textContent = 'Reuse signature:';
+    lbl.textContent = 'Use again:';
     tray.appendChild(lbl);
 
     for (const s of st.savedSigs) {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'sig-chip';
-      chip.title = 'Click to place on current page';
+      chip.title = 'Click to add it to this page';
       if (s.thumbUrl) {
         const im = document.createElement('img');
         im.src = s.thumbUrl;
@@ -4738,7 +5100,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
 
   $('btnSigDrawPlace').addEventListener('click', () => {
     if (st.sigStrokes.length === 0) {
-      App.setStatus($('signStatus'), 'err', 'Draw a signature on the pad first.');
+      App.setStatus($('signStatus'), 'err', 'Draw your signature in the box first.');
       return;
     }
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -4868,7 +5230,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
 
     const packed = await canvasToPdfImage(hi, false);
     if (!packed) {
-      App.setStatus($('signStatus'), 'err', 'Could not render typed signature.');
+      App.setStatus($('signStatus'), 'err', 'Couldn\'t create the typed signature.');
       return;
     }
     const aspect = packed.imgW / packed.imgH;
@@ -4916,7 +5278,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
       st.uploadedBitmap = await createImageBitmap(f);
       renderUploadedPreview();
     } catch (err) {
-      App.setStatus($('signStatus'), 'err', 'Could not decode image: ' + (err && err.message ? err.message : err));
+      App.setStatus($('signStatus'), 'err', 'Couldn\'t read that picture.', 'Could not decode image: ' + (err && err.message ? err.message : err));
     }
   });
 
@@ -4931,7 +5293,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
 
     const packed = await canvasToPdfImage(c, $('sigRemoveWhite').checked);
     if (!packed) {
-      App.setStatus($('signStatus'), 'err', 'Image appears completely transparent or blank.');
+      App.setStatus($('signStatus'), 'err', 'That picture looks blank.');
       return;
     }
     const aspect = packed.imgW / packed.imgH;
@@ -5040,7 +5402,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
 
   /* Secure redaction: render the page, burn the boxes into the pixels, replace the page */
   async function redactedPageEdit(pageIndex, boxes) {
-    if (!st.pdfDoc) throw new Error('Redaction needs page rendering (hosted app).');
+    if (!st.pdfDoc) throw new Error('Black out only works on the website (pdf.prius.observer).');
     const page = await st.pdfDoc.getPage(pageIndex + 1);
     const pb = st.pageBoxes[pageIndex] || { w: 612, h: 792 };
     const base = page.getViewport({ scale: 1 });
@@ -5089,10 +5451,14 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     }
     const edits = [];
     for (const [pageIndex, boxes] of redactPages) {
-      App.setStatus($('signStatus'), 'info', 'Redacting page ' + (pageIndex + 1) + ' (rendering locally)…');
+      App.setStatus($('signStatus'), 'info', 'Blacking out page ' + (pageIndex + 1) + '…');
       edits.push(await redactedPageEdit(pageIndex, boxes));
     }
-    if (redactPages.size) notes.push(redactPages.size + ' page' + (redactPages.size === 1 ? '' : 's') + ' redacted (converted to image)');
+    if (redactPages.size) {
+      notes.push(redactPages.size === 1
+        ? '1 page was blacked out and is now a picture.'
+        : redactPages.size + ' pages were blacked out and are now pictures.');
+    }
     let imageText = 0;
     for (const a of st.annotations) {
       if (a.kind === 'redact') continue;
@@ -5103,7 +5469,11 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
       }
       edits.push(annToEdit(a));
     }
-    if (imageText) notes.push(imageText + ' text item' + (imageText === 1 ? '' : 's') + ' with non-Western characters stamped as image');
+    if (imageText) {
+      notes.push(imageText === 1
+        ? '1 text item in another alphabet was added as a picture.'
+        : imageText + ' text items in other alphabets were added as pictures.');
+    }
 
     const res = await App.rpc('applyEdits', {
       bytes: st.workingPdfBytes,
@@ -5199,27 +5569,32 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     st.busy = true;
     $('btnSignSave').disabled = true;
     $('btnSignToProtect').disabled = true;
-    App.setStatus($('signStatus'), 'info', 'Stamping ' + st.annotations.length + ' edit(s) natively in WebAssembly…');
+    App.setStatus($('signStatus'), 'info', 'Saving your changes…');
     try {
       const { info, bytes, notes } = await buildSignedPdf();
       let outBytes = bytes;
       let outName = App.stripExt(st.fileName) + '_signed.pdf';
-      let protection = 'not password-protected';
+      let protection = 'It has no password.';
+      let tech = 'unencrypted';
       if (st.source) {
-        App.setStatus($('signStatus'), 'info', st.source.isVault
+        App.setStatus($('signStatus'), 'info', 'Adding back the same password…', st.source.isVault
           ? 'Re-wrapping in its Argon2id vault with the same password…'
           : 'Re-encrypting with the same password (AES-256)…');
         outBytes = await protectLikeSource(bytes);
         App.zeroU8(bytes);
         if (st.source.isVault) outName = App.stripExt(st.fileName) + '_signed.pdfvault';
-        protection = st.source.isVault ? 'still in its .pdfvault, same password' : 'still protected with the same password';
+        protection = st.source.isVault
+          ? 'It\'s still a .pdfvault file with the same password.'
+          : 'It\'s still protected with the same password.';
+        tech = st.source.isVault ? 'Argon2id vault + AES-256-GCM' : 'AES-256 R=6';
       }
       App.triggerDownload(outBytes, outName);
       App.setStatus($('signStatus'), 'ok',
-        'Saved ' + outName + ' (' + info.total_pages + ' pages, ' + info.applied_edits + ' edit(s), ' +
-        App.formatBytes(outBytes.length) + ' · ' + protection + (notes.length ? ' · ' + notes.join(' · ') : '') + ').');
+        'Done! Saved ' + outName + ' (' + info.total_pages + ' page' + (info.total_pages === 1 ? '' : 's') + ', ' +
+        App.formatBytes(outBytes.length) + '). ' + protection + (notes.length ? ' ' + notes.join(' ') : ''),
+        info.applied_edits + ' edit(s) stamped · ' + tech);
     } catch (err) {
-      App.setStatus($('signStatus'), 'err', err.message || 'Failed to save signed PDF.');
+      App.showError($('signStatus'), err, 'Couldn\'t save the file.');
     } finally {
       st.busy = false;
       $('btnSignSave').disabled = false;
@@ -5232,14 +5607,14 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
     st.busy = true;
     $('btnSignSave').disabled = true;
     $('btnSignToProtect').disabled = true;
-    App.setStatus($('signStatus'), 'info', 'Building signed PDF for AES-256 / Argon2id protection…');
+    App.setStatus($('signStatus'), 'info', 'Getting your signed file ready…');
     try {
       const { bytes } = await buildSignedPdf();
       const outName = App.stripExt(st.fileName) + '_signed.pdf';
       await App.addBytesToProtectQueue(bytes, outName);
       App.setStatus($('signStatus'), '', '');
     } catch (err) {
-      App.setStatus($('signStatus'), 'err', err.message || 'Failed to prepare signed PDF.');
+      App.showError($('signStatus'), err, 'Couldn\'t prepare the signed file.');
     } finally {
       st.busy = false;
       $('btnSignSave').disabled = false;
@@ -5292,7 +5667,7 @@ window.__PDFVAULT_WORKER_SRC__ = "/* PDFVault WebAssembly Engine Bridge (Worker 
       $('sigDrawer').classList.add('hidden');
       $('signWorkspace').classList.add('hidden');
       $('dropSign').classList.remove('hidden');
-      $('signFileSub').textContent = 'No PDF loaded';
+      $('signFileSub').textContent = 'No file open';
       const pctx = $('signPdfCanvas').getContext('2d');
       const octx = $('signOverlayCanvas').getContext('2d');
       pctx.clearRect(0, 0, $('signPdfCanvas').width, $('signPdfCanvas').height);

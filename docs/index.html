@@ -7,7 +7,7 @@
   <meta name="referrer" content="no-referrer">
   <title>PDFVault</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23191918'/%3E%3Crect x='9' y='15' width='14' height='10' rx='1.5' fill='none' stroke='%23f5f4ef' stroke-width='2'/%3E%3Cpath d='M12 15v-3a4 4 0 0 1 8 0v3' fill='none' stroke='%23f5f4ef' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./style.css" integrity="sha384-NU8dBKp6euzyWkvbGuytjAMVPQK3Po7zc5ZLm2znp68WddmUWyH14ozHjCqUYj78">
+  <link rel="stylesheet" href="./style.css" integrity="sha384-dxUHid9Z/bUVtr2NMFms8ZzwrVs2KZGWGGzv3I862r7RMey5+nliJ9F63boHHL5G">
 </head>
 <body>
   <header class="site-header">
@@ -24,14 +24,14 @@
         <nav class="tabs" role="tablist" aria-label="Workspace">
           <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="protect">Combine &amp; Protect</button>
           <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="sign">Sign &amp; Edit</button>
-          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="inspect">Inspect</button>
-          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="decrypt">Unlock</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="inspect" data-tip="Inspect: cipher, revision, permissions, and password test">Check</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="decrypt" data-tip="Decrypt RC4, AES-128, AES-256 (R=5/R=6) PDFs and .pdfvault files">Unlock</button>
         </nav>
       </div>
 
       <div class="header-actions">
         <span class="status-label" id="engineStatusText">Loading…</span>
-        <button type="button" class="btn btn-sm" id="btnWipeRam" title="Zero in-memory files, passwords, signatures, and restart the WASM worker">Wipe RAM</button>
+        <button type="button" class="btn btn-sm" id="btnWipeRam" data-tip="Wipe RAM: zeroes in-memory files, passwords and signatures, then restarts the WebAssembly worker so its memory is released">Clear all</button>
       </div>
     </div>
   </header>
@@ -42,26 +42,26 @@
       <form id="protectForm" class="sheet" autocomplete="off">
         <div class="sec">
           <div class="sec-head">
-            <h2 class="sec-title">Files &amp; Combine Order</h2>
+            <h2 class="sec-title">Files</h2>
             <div class="toolbar">
               <span class="sec-meta" id="queueSummary">No files</span>
-              <button type="button" class="btn btn-sm" id="btnAddFiles">Add PDFs / Images…</button>
-              <button type="button" class="btn btn-sm btn-danger" id="btnClearFiles" disabled>Clear</button>
+              <button type="button" class="btn btn-sm" id="btnAddFiles">Add files…</button>
+              <button type="button" class="btn btn-sm btn-danger" id="btnClearFiles" disabled>Remove all</button>
             </div>
           </div>
 
           <input type="file" id="fileInputProtect" accept=".pdf,.pdfvault,application/pdf,image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif" multiple class="hidden">
-          <div class="dropzone" id="dropProtect" tabindex="0" role="button" aria-label="Drop PDFs, images, or .pdfvault files here or browse">
-            <strong>Drop PDFs or images to combine &amp; protect, or browse</strong>
-            <span>Mix PDFs and JPG/PNG/WebP images in any order · reorder with ↑ ↓ · EXIF stripped locally</span>
+          <div class="dropzone" id="dropProtect" tabindex="0" role="button" aria-label="Drop PDFs or pictures here, or click to choose files">
+            <strong>Drop PDFs or pictures here, or click to choose</strong>
+            <span data-tip="Mix PDFs and JPG/PNG/WebP images in any order · reorder with ↑ ↓ · images become JPEG pages and their EXIF data (GPS location, camera) is stripped locally">Put them in any order with ↑ ↓. Hidden photo info, like location, is removed.</span>
           </div>
 
           <div class="file-list" id="fileList"></div>
 
           <div class="action-bar mt-10">
             <div class="mode-pills">
-              <label class="check"><input type="radio" name="outMode" value="combine" checked><span>Combine into 1 PDF</span></label>
-              <label class="check"><input type="radio" name="outMode" value="batch"><span>Keep separate files (one .zip)</span></label>
+              <label class="check"><input type="radio" name="outMode" value="combine" checked><span>Combine into one PDF</span></label>
+              <label class="check"><input type="radio" name="outMode" value="batch"><span>Keep them separate (one .zip download)</span></label>
             </div>
             <button type="button" class="btn btn-sm" id="btnCombineOnly" disabled>Combine without password</button>
           </div>
@@ -75,39 +75,39 @@
 
           <div class="pw-grid">
             <div class="field">
-              <label for="pwInput">Open password</label>
-              <input type="password" id="pwInput" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Enter or generate password">
+              <label for="pwInput"><span class="tip-text" data-tip="Open (user) password. PDF 2.0 AES-256 uses up to 127 bytes of it (UTF-8, NFKC-normalized).">Password to open the file</span></label>
+              <input type="password" id="pwInput" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Type one, or press Generate">
             </div>
             <div class="field">
-              <label for="pwConfirm">Confirm password</label>
-              <input type="password" id="pwConfirm" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Repeat password">
+              <label for="pwConfirm">Type it again</label>
+              <input type="password" id="pwConfirm" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Same password again">
             </div>
           </div>
 
           <div class="gen-bar">
-            <select id="presetSelect" aria-label="Password generator preset"></select>
+            <select id="presetSelect" aria-label="Kind of password to generate"></select>
             <button type="button" class="btn" id="btnGenerate">Generate</button>
-            <button type="button" class="btn" id="btnCopyPw">Copy (30s)</button>
+            <button type="button" class="btn" id="btnCopyPw" data-tip="Copies the password, then clears your clipboard after 30 seconds">Copy</button>
           </div>
 
           <div class="meter-box" id="meterBox">
             <progress class="meter-progress" id="meterProg" max="256" value="0" aria-label="Password strength"></progress>
-            <div class="meter-row">
-              <span class="meter-label" id="meterLabel">No password</span>
-              <span class="mono" id="meterBits">0 bits</span>
+            <div class="meter-row" id="meterRow">
+              <span class="meter-label" id="meterLabel">No password yet</span>
+              <span id="meterBits"></span>
             </div>
-            <div class="sec-meta mono mt-8" id="meterTimes">AES-256 R=6 · Argon2id estimate</div>
+            <div class="sec-meta mt-8" id="meterTimes">Type or generate a password to see how strong it is.</div>
             <div class="meter-warn hidden" id="meterWarn"></div>
           </div>
 
           <div class="keyfile-bar">
             <div class="keyfile-info" id="protectKfInfo">
-              <strong>Keyfile</strong> (optional 2FA) — mix any file with your password
+              <strong>Key file</strong> (optional): also require a file to open it, like a second key
             </div>
             <input type="file" id="protectKfInput" class="hidden">
             <div class="toolbar">
-              <button type="button" class="btn btn-sm" id="btnProtectKfPick">Attach…</button>
-              <button type="button" class="btn btn-sm" id="btnProtectKfGen">New .key</button>
+              <button type="button" class="btn btn-sm" id="btnProtectKfPick">Choose file…</button>
+              <button type="button" class="btn btn-sm" id="btnProtectKfGen" data-tip="Generates a random 256-bit .key file, downloads it and attaches it">Make a key file</button>
               <button type="button" class="btn btn-sm btn-danger hidden" id="btnProtectKfClear">Remove</button>
             </div>
           </div>
@@ -115,80 +115,80 @@
 
         <div class="sec">
           <div class="sec-head">
-            <h2 class="sec-title">Encryption &amp; Output</h2>
-            <span class="sec-meta" id="actionHint">PDF 2.0 AES-256 (R=6)</span>
+            <h2 class="sec-title">Options</h2>
+            <span class="sec-meta tip-text" id="actionHint" data-tip="PDF 2.0 AES-256 (V=5, R=6)">Standard PDF password</span>
           </div>
 
           <div class="opts-grid">
             <label class="check">
               <input type="checkbox" id="optStripMeta" checked>
-              <span>Strip metadata &amp; XMP<small>Remove Info dict, XMP &amp; PieceInfo</small></span>
+              <span data-tip="Strip metadata &amp; XMP: removes the Info dictionary (title, author, producer, dates), XMP metadata and PieceInfo"><span class="tip-text">Remove hidden details</span><small>Author, title, dates and app info stored in the file</small></span>
             </label>
             <label class="check">
               <input type="checkbox" id="optSanitize" checked>
-              <span>Sanitize active content<small>Strip JavaScript, auto-actions, launch/remote links &amp; embedded files</small></span>
+              <span data-tip="Sanitize active content: strips JavaScript, auto-actions (OpenAction/AA), Launch, SubmitForm, ImportData, remote GoToR/GoToE links, RichMedia, XFA and embedded files. URI web links are kept."><span class="tip-text">Remove risky content</span><small>Scripts, attachments and anything that runs by itself. Web links stay.</small></span>
             </label>
             <label class="check">
               <input type="checkbox" id="optBookmarks" checked>
-              <span>Add bookmarks<small>Outline entry per merged document</small></span>
+              <span data-tip="Outline entry per merged document; each file's own bookmarks are nested underneath"><span class="tip-text">Add bookmarks</span><small>One per file when combining, to jump between them</small></span>
             </label>
             <label class="check">
               <input type="checkbox" id="optDedup" checked>
-              <span>Deduplicate streams<small>Merge identical fonts &amp; images</small></span>
+              <span data-tip="Deduplicate streams: merges identical fonts &amp; images (matched by SHA-256)"><span class="tip-text">Make the file smaller</span><small>Fonts and images that repeat are stored once</small></span>
             </label>
             <label class="check">
               <input type="checkbox" id="optAiGate" checked>
-              <span>Require ≥100-bit password<small>Warn or block weak passwords</small></span>
+              <span data-tip="Require ≥100-bit password: blocks weaker passwords (doesn't apply when a key file is used)"><span class="tip-text">Require a strong password</span><small>Won't save unless the password is rated Strong</small></span>
             </label>
             <label class="check">
               <input type="checkbox" id="optAutoClear" checked>
-              <span>Clear secrets after save<small>Wipe fields &amp; re-mask inputs</small></span>
+              <span data-tip="Clear secrets after save: wipes the password fields, per-file passwords and key file, and re-masks the inputs"><span class="tip-text">Clear passwords after saving</span><small>Empties the password boxes once the file is saved</small></span>
             </label>
           </div>
 
           <div class="vault-row" id="vaultBox">
             <label class="check">
               <input type="checkbox" id="optVaultMode">
-              <span>
-                <strong>Wrap in .pdfvault container</strong>
-                <small>Argon2id + AES-256-GCM authenticated wrapper. Opens only in PDFVault.</small>
+              <span data-tip="Wrap in .pdfvault container: Argon2id key derivation + AES-256-GCM authenticated encryption. Opens only in PDFVault (this site or the offline PDFVault.html).">
+                <strong class="tip-text">Save as a .pdfvault file (extra protection)</strong>
+                <small>Much harder to crack than a normal protected PDF, but only PDFVault can open it.</small>
               </span>
             </label>
-            <select id="vaultCostSelect" class="vault-cost-select" aria-label="Argon2id memory and passes" disabled>
-              <option value="65536:4" selected>Argon2id · 64 MiB / 4 passes</option>
-              <option value="131072:6">Argon2id · 128 MiB / 6 passes</option>
-              <option value="262144:8">Argon2id · 256 MiB / 8 passes</option>
+            <select id="vaultCostSelect" class="vault-cost-select" aria-label="How hard to crack" data-tip="Argon2id · 64 MiB / 4 passes" disabled>
+              <option value="65536:4" selected title="Argon2id · 64 MiB / 4 passes">Standard</option>
+              <option value="131072:6" title="Argon2id · 128 MiB / 6 passes (also about 3× slower to open)">Stronger · 3× harder to crack</option>
+              <option value="262144:8" title="Argon2id · 256 MiB / 8 passes (also about 8× slower to open)">Strongest · 8× harder to crack</option>
             </select>
           </div>
 
           <details class="advanced">
-            <summary>PDF permissions &amp; owner password</summary>
+            <summary><span class="tip-text" data-tip="PDF permissions (/P flags) &amp; owner password">Printing, copying &amp; editing limits (optional)</span></summary>
             <div class="advanced-body">
               <div class="field">
-                <label for="ownerPwInput">Owner password (leave blank — recommended)</label>
-                <input type="password" id="ownerPwInput" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Random 256-bit key">
-                <div class="field-hint">The owner password also <strong>opens</strong> the PDF with full access, so it must be as strong as the open password. Blank uses an unguessable random key.</div>
+                <label for="ownerPwInput"><span class="tip-text" data-tip="Owner password: unlocks the same AES-256 key as the open password, with full access">Password to change the limits (leave blank — recommended)</span></label>
+                <input type="password" id="ownerPwInput" class="mono" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Leave blank to use a random one">
+                <div class="field-hint" data-tip="Blank uses an unguessable random 256-bit owner key">This password also <strong>opens</strong> the file, with no limits, so it must be as strong as the main password. Leave it blank and a random one that nobody knows is used.</div>
               </div>
-              <div class="field-hint mb-8">Permissions are honor-system flags: Acrobat and Chrome obey them, but anyone with the open password can remove them. The open password is the real protection.</div>
+              <div class="field-hint mb-8" data-tip="Permissions are honor-system flags: Acrobat and Chrome obey them, but tools like qpdf ignore them">These limits are requests, not locks. Most PDF apps follow them, but anyone who can open the file can remove them. The password is what really protects it.</div>
               <div class="opts-grid">
-                <label class="check"><input type="checkbox" id="permPrintHigh" checked><span>High-res print</span></label>
-                <label class="check"><input type="checkbox" id="permPrintLow" checked><span>Low-res print</span></label>
-                <label class="check"><input type="checkbox" id="permCopy" checked><span>Copy text &amp; images</span></label>
-                <label class="check"><input type="checkbox" id="permModify" checked><span>Modify document</span></label>
-                <label class="check"><input type="checkbox" id="permAnnotate" checked><span>Annotate &amp; fill forms</span></label>
-                <label class="check"><input type="checkbox" id="permAssemble" checked><span>Assemble pages</span></label>
-                <label class="check"><input type="checkbox" id="permAccess" checked><span>Accessibility</span></label>
+                <label class="check"><input type="checkbox" id="permPrintLow" checked><span data-tip="Low-res print (/P bit 3)">Allow printing</span></label>
+                <label class="check"><input type="checkbox" id="permPrintHigh" checked><span data-tip="High-res print (/P bit 12)">Allow full-quality printing</span></label>
+                <label class="check"><input type="checkbox" id="permCopy" checked><span data-tip="Copy text &amp; images (/P bit 5)">Allow copying text &amp; images</span></label>
+                <label class="check"><input type="checkbox" id="permModify" checked><span data-tip="Modify document (/P bit 4)">Allow editing</span></label>
+                <label class="check"><input type="checkbox" id="permAnnotate" checked><span data-tip="Annotate &amp; fill forms (/P bits 6 and 9)">Allow comments &amp; filling in forms</span></label>
+                <label class="check"><input type="checkbox" id="permAssemble" checked><span data-tip="Assemble pages: insert, delete, rotate (/P bit 11)">Allow adding, removing &amp; rotating pages</span></label>
+                <label class="check"><input type="checkbox" id="permAccess" checked><span data-tip="Accessibility text extraction (/P bit 10)">Allow screen readers</span></label>
               </div>
             </div>
           </details>
 
           <div class="field mt-14">
-            <label for="outputName">Output filename</label>
+            <label for="outputName">File name</label>
             <input type="text" id="outputName" value="combined_protected.pdf" spellcheck="false">
           </div>
 
           <div class="action-bar mt-14">
-            <span class="sec-meta" id="protectNote">Standard PDF 2.0 compatible with Preview &amp; Acrobat</span>
+            <span class="sec-meta tip-text" id="protectNote" data-tip="Standard PDF 2.0 (AES-256, R=6): compatible with Preview, Acrobat, Chrome, Firefox and Edge">Opens in any PDF app with the password</span>
             <button type="submit" class="btn btn-primary" id="btnProtect" disabled>Protect PDF</button>
           </div>
 
@@ -204,22 +204,22 @@
           <div class="sec-head">
             <h2 class="sec-title">Sign &amp; Edit</h2>
             <div class="toolbar">
-              <span class="sec-meta" id="signFileSub">No PDF loaded</span>
+              <span class="sec-meta" id="signFileSub">No file open</span>
               <button type="button" class="btn btn-sm" id="btnSignOpen">Open file…</button>
             </div>
           </div>
 
           <input type="file" id="fileInputSign" accept=".pdf,.pdfvault,application/pdf,image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif" class="hidden">
-          <div class="dropzone" id="dropSign" tabindex="0" role="button" aria-label="Drop a PDF, image, or .pdfvault file to sign and edit">
-            <strong>Drop a PDF, image, or .pdfvault here, or browse</strong>
-            <span>Draw or type signatures, add text, dates, marks, or redact</span>
+          <div class="dropzone" id="dropSign" tabindex="0" role="button" aria-label="Drop a PDF, picture or .pdfvault file to sign and edit, or click to choose">
+            <strong>Drop a PDF, picture or .pdfvault file here, or click to choose</strong>
+            <span>Sign it, add text, dates and checkmarks, or black out private info</span>
           </div>
 
           <form id="signUnlockBar" class="sign-unlock-bar hidden" autocomplete="off">
-            <div class="sec-meta">This file is encrypted. Enter its password to unlock for editing:</div>
+            <div class="sec-meta">This file has a password. Type it to open the file:</div>
             <div class="pw-wrap mt-8">
-              <input type="password" id="signUnlockPw" class="mono" autocomplete="current-password" spellcheck="false" placeholder="Unlock password">
-              <button type="submit" class="btn btn-primary" id="btnSignUnlock">Unlock</button>
+              <input type="password" id="signUnlockPw" class="mono" autocomplete="current-password" spellcheck="false" placeholder="Password">
+              <button type="submit" class="btn btn-primary" id="btnSignUnlock">Open</button>
             </div>
           </form>
 
@@ -230,8 +230,8 @@
               <button type="button" class="btn btn-sm" id="btnToolDate">+ Date</button>
               <button type="button" class="btn btn-sm" id="btnToolCheck">+ ✓</button>
               <button type="button" class="btn btn-sm" id="btnToolCross">+ ✗</button>
-              <button type="button" class="btn btn-sm" id="btnToolWhiteout" title="Visual cover only — the text underneath stays in the PDF and can still be copied">+ Cover box</button>
-              <button type="button" class="btn btn-sm" id="btnToolRedact" title="Permanently removes everything under the box (the page is converted to an image)">+ Redact</button>
+              <button type="button" class="btn btn-sm" id="btnToolWhiteout" data-tip="Cover box: a visual cover only — the text underneath stays in the PDF and can still be copied">+ White-out</button>
+              <button type="button" class="btn btn-sm" id="btnToolRedact" data-tip="Redact: permanently removes everything under the box (the page is converted to an image)">+ Black out</button>
               <span class="sign-toolbar-sep" aria-hidden="true"></span>
               <button type="button" class="btn btn-sm" id="btnSignUndo" disabled>Undo</button>
               <button type="button" class="btn btn-sm btn-danger" id="btnSignClearPage" disabled>Clear page</button>
@@ -244,7 +244,7 @@
                 <div class="sig-tabs" role="tablist">
                   <button type="button" class="sig-tab-btn active" data-sigmode="draw">Draw</button>
                   <button type="button" class="sig-tab-btn" data-sigmode="type">Type</button>
-                  <button type="button" class="sig-tab-btn" data-sigmode="upload">Image</button>
+                  <button type="button" class="sig-tab-btn" data-sigmode="upload">Upload</button>
                 </div>
                 <button type="button" class="btn btn-quiet" id="btnSigClose">Close</button>
               </div>
@@ -254,16 +254,16 @@
                   <canvas id="sigPad" class="sig-pad-canvas" width="560" height="170"></canvas>
                 </div>
                 <div class="sig-controls">
-                  <span class="sign-inline-label">Ink</span>
+                  <span class="sign-inline-label">Color</span>
                   <div class="swatch-group" id="sigDrawSwatches">
                     <button type="button" class="swatch-btn sw-blue active" data-rgb="0x1d4ed8" title="Blue ink" aria-label="Blue ink"></button>
                     <button type="button" class="swatch-btn sw-black" data-rgb="0x111827" title="Black ink" aria-label="Black ink"></button>
                     <button type="button" class="swatch-btn sw-red" data-rgb="0xdc2626" title="Red ink" aria-label="Red ink"></button>
                   </div>
-                  <label class="sign-inline-label" for="sigDrawWidth">Weight</label>
+                  <label class="sign-inline-label" for="sigDrawWidth">Thickness</label>
                   <input type="range" id="sigDrawWidth" class="sig-range" min="1.2" max="5" step="0.2" value="2.4">
                   <button type="button" class="btn btn-sm" id="btnSigPadClear">Clear</button>
-                  <button type="button" class="btn btn-primary btn-sm" id="btnSigDrawPlace">Place</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="btnSigDrawPlace">Add to page</button>
                 </div>
               </div>
 
@@ -276,10 +276,10 @@
                   <div class="field">
                     <label for="sigTypeStyle">Style</label>
                     <select id="sigTypeStyle">
-                      <option value="script">Script</option>
-                      <option value="classic">Serif italic</option>
-                      <option value="modern">Sans</option>
-                      <option value="formal">Bold serif</option>
+                      <option value="script">Handwriting</option>
+                      <option value="classic">Classic</option>
+                      <option value="modern">Plain</option>
+                      <option value="formal">Bold</option>
                     </select>
                   </div>
                 </div>
@@ -287,20 +287,20 @@
                   <canvas id="sigTypePreview" class="sig-pad-canvas" width="560" height="140"></canvas>
                 </div>
                 <div class="sig-controls">
-                  <span class="sign-inline-label">Ink</span>
+                  <span class="sign-inline-label">Color</span>
                   <div class="swatch-group" id="sigTypeSwatches">
                     <button type="button" class="swatch-btn sw-blue active" data-rgb="0x1d4ed8" title="Blue ink" aria-label="Blue ink"></button>
                     <button type="button" class="swatch-btn sw-black" data-rgb="0x111827" title="Black ink" aria-label="Black ink"></button>
                     <button type="button" class="swatch-btn sw-red" data-rgb="0xdc2626" title="Red ink" aria-label="Red ink"></button>
                   </div>
-                  <button type="button" class="btn btn-primary btn-sm" id="btnSigTypePlace">Place</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="btnSigTypePlace">Add to page</button>
                 </div>
               </div>
 
               <div id="sigModeUpload" class="hidden">
                 <input type="file" id="sigUploadInput" accept="image/png,image/jpeg,image/webp" class="hidden">
                 <div class="toolbar">
-                  <button type="button" class="btn btn-sm" id="btnSigUploadPick">Choose PNG / JPG…</button>
+                  <button type="button" class="btn btn-sm" id="btnSigUploadPick">Choose a picture…</button>
                   <label class="check">
                     <input type="checkbox" id="sigRemoveWhite" checked>
                     <span>Remove white background</span>
@@ -310,7 +310,7 @@
                   <canvas id="sigUploadPreview" class="sig-pad-canvas" width="560" height="140"></canvas>
                 </div>
                 <div class="sig-controls">
-                  <button type="button" class="btn btn-primary btn-sm" id="btnSigUploadPlace" disabled>Place</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="btnSigUploadPlace" disabled>Add to page</button>
                 </div>
               </div>
             </div>
@@ -335,7 +335,7 @@
                   <input type="number" id="propFontSize" min="6" max="96" step="1" value="13">
                   <label class="check">
                     <input type="checkbox" id="propHasBg">
-                    <span>White fill</span>
+                    <span>White background</span>
                   </label>
                 </div>
               </div>
@@ -350,14 +350,14 @@
                   <button type="button" class="swatch-btn sw-white" data-rgb="0xffffff" title="White" aria-label="White"></button>
                 </div>
                 <button type="button" class="btn btn-sm" id="btnPropDup">Duplicate</button>
-                <button type="button" class="btn btn-sm" id="btnPropAllPages" title="Place on every page at the same coordinates">All pages</button>
+                <button type="button" class="btn btn-sm" id="btnPropAllPages" title="Put a copy on every page, in the same spot">All pages</button>
                 <button type="button" class="btn btn-sm btn-danger" id="btnPropDelete">Delete</button>
               </div>
             </div>
 
             <div class="sign-nav">
               <div class="sign-nav-group">
-                <button type="button" class="btn btn-sm" id="btnPagePrev" disabled>Prev</button>
+                <button type="button" class="btn btn-sm" id="btnPagePrev" disabled>Previous</button>
                 <span class="mono sec-meta" id="signPageLabel">1 / 1</span>
                 <button type="button" class="btn btn-sm" id="btnPageNext" disabled>Next</button>
               </div>
@@ -381,9 +381,9 @@
             </div>
 
             <div class="action-bar mt-14">
-              <span class="sec-meta">Drag to move · corner to resize · arrow keys nudge</span>
+              <span class="sec-meta">Drag to move · drag a corner to resize · arrow keys move it a little</span>
               <div class="toolbar">
-                <button type="button" class="btn" id="btnSignToProtect">Encrypt after signing →</button>
+                <button type="button" class="btn" id="btnSignToProtect" data-tip="Encrypt after signing: sends the signed copy to Combine &amp; Protect">Add a password after signing →</button>
                 <button type="button" class="btn btn-primary" id="btnSignSave">Save PDF</button>
               </div>
             </div>
@@ -394,31 +394,31 @@
       </div>
     </section>
 
-    <!-- ==================== INSPECT ==================== -->
+    <!-- ==================== CHECK (INSPECT) ==================== -->
     <section id="tab-inspect" class="tab-panel" role="tabpanel">
       <form id="inspectForm" class="sheet" autocomplete="off">
         <div class="sec">
           <div class="sec-head">
-            <h2 class="sec-title">Inspect</h2>
-            <span class="sec-meta">Check cipher, revision, permissions, and verify password</span>
+            <h2 class="sec-title">Check a file</h2>
+            <span class="sec-meta tip-text" data-tip="Check cipher, revision, permissions, and verify password">See how a PDF is protected and test a password</span>
           </div>
 
           <input type="file" id="fileInputInspect" accept=".pdf,.pdfvault,application/pdf" class="hidden">
-          <div class="dropzone" id="dropInspect" tabindex="0" role="button">
-            <strong>Drop a PDF or .pdfvault to inspect</strong>
-            <span id="inspectFileLabel">No file selected</span>
+          <div class="dropzone" id="dropInspect" tabindex="0" role="button" aria-label="Drop a PDF or .pdfvault file to check, or click to choose">
+            <strong>Drop a PDF or .pdfvault file here, or click to choose</strong>
+            <span id="inspectFileLabel">No file chosen</span>
           </div>
 
           <div class="pw-wrap mt-12">
-            <input type="password" id="inspectPw" class="mono" autocomplete="current-password" spellcheck="false" placeholder="Optional password to test">
-            <button type="submit" class="btn btn-primary" id="btnInspectRun" disabled>Inspect</button>
+            <input type="password" id="inspectPw" class="mono" autocomplete="current-password" spellcheck="false" placeholder="Password to test (optional)">
+            <button type="submit" class="btn btn-primary" id="btnInspectRun" disabled>Check</button>
           </div>
 
           <div class="keyfile-bar">
-            <div class="keyfile-info" id="inspectKfInfo"><strong>Keyfile</strong> (optional) — attach if file used 2FA</div>
+            <div class="keyfile-info" id="inspectKfInfo"><strong>Key file</strong> (optional): add it if the file was protected with one</div>
             <input type="file" id="inspectKfInput" class="hidden">
             <div class="toolbar">
-              <button type="button" class="btn btn-sm" id="btnInspectKfPick">Attach…</button>
+              <button type="button" class="btn btn-sm" id="btnInspectKfPick">Choose file…</button>
               <button type="button" class="btn btn-sm btn-danger hidden" id="btnInspectKfClear">Remove</button>
             </div>
           </div>
@@ -427,7 +427,7 @@
           <div id="inspectReportWrap" class="hidden">
             <dl class="report-grid" id="inspectReport"></dl>
             <div class="toolbar mt-10">
-              <button type="button" class="btn" id="btnSendToProtect">Re-encrypt in Protect →</button>
+              <button type="button" class="btn" id="btnSendToProtect" data-tip="Re-encrypt in Protect: moves this file (and the password you typed) to Combine &amp; Protect">Protect it again →</button>
             </div>
           </div>
         </div>
@@ -440,13 +440,13 @@
         <div class="sec">
           <div class="sec-head">
             <h2 class="sec-title">Unlock</h2>
-            <span class="sec-meta">RC4, AES-128, AES-256 (R=5/R=6), and .pdfvault</span>
+            <span class="sec-meta tip-text" data-tip="RC4, AES-128, AES-256 (R=5/R=6), and .pdfvault">Save a copy without the password (you need to know it)</span>
           </div>
 
           <input type="file" id="fileInputDecrypt" accept=".pdf,.pdfvault,application/pdf" class="hidden">
-          <div class="dropzone" id="dropDecrypt" tabindex="0" role="button">
-            <strong>Drop a locked PDF or .pdfvault here</strong>
-            <span id="decryptFileLabel">No file selected</span>
+          <div class="dropzone" id="dropDecrypt" tabindex="0" role="button" aria-label="Drop a password-protected PDF or .pdfvault file, or click to choose">
+            <strong>Drop a password-protected PDF or .pdfvault file here, or click to choose</strong>
+            <span id="decryptFileLabel">No file chosen</span>
           </div>
 
           <div class="pw-wrap mt-12">
@@ -456,10 +456,10 @@
           </div>
 
           <div class="keyfile-bar">
-            <div class="keyfile-info" id="decryptKfInfo"><strong>Keyfile</strong> (optional) — attach if file used 2FA</div>
+            <div class="keyfile-info" id="decryptKfInfo"><strong>Key file</strong> (optional): add it if the file was protected with one</div>
             <input type="file" id="decryptKfInput" class="hidden">
             <div class="toolbar">
-              <button type="button" class="btn btn-sm" id="btnDecryptKfPick">Attach…</button>
+              <button type="button" class="btn btn-sm" id="btnDecryptKfPick">Choose file…</button>
               <button type="button" class="btn btn-sm btn-danger hidden" id="btnDecryptKfClear">Remove</button>
             </div>
           </div>
@@ -471,20 +471,20 @@
   </main>
 
   <div class="idle-banner hidden" id="idleBanner" role="alert">
-    <span id="idleBannerText">Inactive — wiping files and passwords soon.</span>
-    <button type="button" class="btn btn-sm" id="btnIdleStay">Keep working</button>
+    <span id="idleBannerText">Still there? Your files and passwords will be cleared soon.</span>
+    <button type="button" class="btn btn-sm" id="btnIdleStay">I'm still here</button>
   </div>
 
   <footer class="site-footer">
     <div class="footer-row">
-      <span class="mono" id="footerMeta">Local execution · auto-wipes after 5m idle</span>
-      <button type="button" class="btn btn-quiet" id="btnShowIntegrity">Verify checksum</button>
+      <span id="footerMeta" data-tip="Local execution · auto-wipes after 5 min idle">Everything happens on your device — nothing is uploaded · Clears itself after 5 idle minutes</span>
+      <button type="button" class="btn btn-quiet" id="btnShowIntegrity">Security details</button>
     </div>
     <div class="integrity-box hidden" id="integrityBox"></div>
   </footer>
 
   <script src="./engine.js" integrity="sha384-JBh3fNriiX85TlSw5aVstsz8gaMYwYRwRH7haR9zPyvzePOKpe7VWD4G8jvkOdwN"></script>
-  <script src="./app.js" integrity="sha384-X1y4Mek3W4vo+ApCbQvbCABqZ9JeKzOEd8gF/6nq8sL/SQPWQVY+X4XMfgSPY/p8"></script>
-  <script src="./sign.js" integrity="sha384-V71P/XSy9LBTBmLojl20EqzXQWjudo5a+XPP3SjTLoMb033yov05jWZoLNOEv5lG"></script>
+  <script src="./app.js" integrity="sha384-4nuslh6RJa/S1pmkLEahRkEKNSDAj50HnLlqmiU+GUaefUJtGWi6sLQzLfmYCI04"></script>
+  <script src="./sign.js" integrity="sha384-yhjRm4ZfAMYdB7TxgZRc84VpEplsKXjINw/r1v8IX860L9N8QRvnujTwLvzoX0T3"></script>
 </body>
 </html>
