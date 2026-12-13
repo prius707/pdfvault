@@ -151,7 +151,14 @@
     tipFor = target;
     tipPop.textContent = text;
     tipPop.classList.add('show');
-    const r = target.getBoundingClientRect();
+    /* Anchor to the text itself, not the whole box (centered text in a wide block) */
+    let r = target.getBoundingClientRect();
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(target);
+      const rr = range.getBoundingClientRect();
+      if (rr.width > 0 && rr.height > 0) r = rr;
+    } catch (_) {}
     const margin = 8;
     const w = tipPop.offsetWidth;
     const h = tipPop.offsetHeight;
@@ -922,7 +929,7 @@
     } else {
       infoEl.appendChild(document.createTextNode(
         scope === 'protect'
-          ? ' (optional): also require a file to open it, like a second key'
+          ? ' (optional): also require a file to open it, like a second key. Any file works.'
           : ' (optional): add it if the file was protected with one'
       ));
       clearBtn.classList.add('hidden');

@@ -7,7 +7,7 @@
   <meta name="referrer" content="no-referrer">
   <title>PDFVault</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23191918'/%3E%3Crect x='9' y='15' width='14' height='10' rx='1.5' fill='none' stroke='%23f5f4ef' stroke-width='2'/%3E%3Cpath d='M12 15v-3a4 4 0 0 1 8 0v3' fill='none' stroke='%23f5f4ef' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./style.css" integrity="sha384-dxUHid9Z/bUVtr2NMFms8ZzwrVs2KZGWGGzv3I862r7RMey5+nliJ9F63boHHL5G">
+  <link rel="stylesheet" href="./style.css" integrity="sha384-A4k5IAPSZMTMYTFLzqxDCnfO7zDd/ST6LLAuhs5u70qCCYionrbRQDJdUYkOd8aZ">
 </head>
 <body>
   <header class="site-header">
@@ -51,8 +51,9 @@
           </div>
 
           <input type="file" id="fileInputProtect" accept=".pdf,.pdfvault,application/pdf,image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif" multiple class="hidden">
-          <div class="dropzone" id="dropProtect" tabindex="0" role="button" aria-label="Drop PDFs or pictures here, or click to choose files">
+          <div class="dropzone" id="dropProtect" tabindex="0" role="button" aria-label="Drop PDFs or pictures here, or click to choose files. Accepts .pdf, .pdfvault, .jpg, .png, .webp, .gif, .bmp and .avif files.">
             <strong>Drop PDFs or pictures here, or click to choose</strong>
+            <span class="dz-types tip-text" data-tip="Pictures become PDF pages (re-encoded as JPEG, up to 2400 px on the longest side). Password-protected PDFs and .pdfvault files work too: type their password next to them in the list.">Accepts .pdf, .pdfvault, .jpg, .png, .webp, .gif, .bmp and .avif files</span>
             <span data-tip="Mix PDFs and JPG/PNG/WebP images in any order · reorder with ↑ ↓ · images become JPEG pages and their EXIF data (GPS location, camera) is stripped locally">Put them in any order with ↑ ↓. Hidden photo info, like location, is removed.</span>
           </div>
 
@@ -102,7 +103,7 @@
 
           <div class="keyfile-bar">
             <div class="keyfile-info" id="protectKfInfo">
-              <strong>Key file</strong> (optional): also require a file to open it, like a second key
+              <strong>Key file</strong> (optional): also require a file to open it, like a second key. Any file works.
             </div>
             <input type="file" id="protectKfInput" class="hidden">
             <div class="toolbar">
@@ -210,8 +211,9 @@
           </div>
 
           <input type="file" id="fileInputSign" accept=".pdf,.pdfvault,application/pdf,image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif" class="hidden">
-          <div class="dropzone" id="dropSign" tabindex="0" role="button" aria-label="Drop a PDF, picture or .pdfvault file to sign and edit, or click to choose">
+          <div class="dropzone" id="dropSign" tabindex="0" role="button" aria-label="Drop a PDF, picture or .pdfvault file to sign and edit, or click to choose. Accepts .pdf, .pdfvault, .jpg, .png, .webp, .gif, .bmp and .avif files.">
             <strong>Drop a PDF, picture or .pdfvault file here, or click to choose</strong>
+            <span class="dz-types">Accepts .pdf, .pdfvault, .jpg, .png, .webp, .gif, .bmp and .avif files</span>
             <span>Sign it, add text, dates and checkmarks, or black out private info</span>
           </div>
 
@@ -300,7 +302,7 @@
               <div id="sigModeUpload" class="hidden">
                 <input type="file" id="sigUploadInput" accept="image/png,image/jpeg,image/webp" class="hidden">
                 <div class="toolbar">
-                  <button type="button" class="btn btn-sm" id="btnSigUploadPick">Choose a picture…</button>
+                  <button type="button" class="btn btn-sm" id="btnSigUploadPick">Choose a picture (.png, .jpg or .webp)…</button>
                   <label class="check">
                     <input type="checkbox" id="sigRemoveWhite" checked>
                     <span>Remove white background</span>
@@ -404,8 +406,9 @@
           </div>
 
           <input type="file" id="fileInputInspect" accept=".pdf,.pdfvault,application/pdf" class="hidden">
-          <div class="dropzone" id="dropInspect" tabindex="0" role="button" aria-label="Drop a PDF or .pdfvault file to check, or click to choose">
+          <div class="dropzone" id="dropInspect" tabindex="0" role="button" aria-label="Drop a PDF or .pdfvault file to check, or click to choose. Accepts .pdf and .pdfvault files.">
             <strong>Drop a PDF or .pdfvault file here, or click to choose</strong>
+            <span class="dz-types">Accepts .pdf and .pdfvault files</span>
             <span id="inspectFileLabel">No file chosen</span>
           </div>
 
@@ -444,8 +447,9 @@
           </div>
 
           <input type="file" id="fileInputDecrypt" accept=".pdf,.pdfvault,application/pdf" class="hidden">
-          <div class="dropzone" id="dropDecrypt" tabindex="0" role="button" aria-label="Drop a password-protected PDF or .pdfvault file, or click to choose">
+          <div class="dropzone" id="dropDecrypt" tabindex="0" role="button" aria-label="Drop a password-protected PDF or .pdfvault file, or click to choose. Accepts .pdf and .pdfvault files.">
             <strong>Drop a password-protected PDF or .pdfvault file here, or click to choose</strong>
+            <span class="dz-types">Accepts .pdf and .pdfvault files</span>
             <span id="decryptFileLabel">No file chosen</span>
           </div>
 
@@ -484,7 +488,7 @@
   </footer>
 
   <script src="./engine.js" integrity="sha384-JBh3fNriiX85TlSw5aVstsz8gaMYwYRwRH7haR9zPyvzePOKpe7VWD4G8jvkOdwN"></script>
-  <script src="./app.js" integrity="sha384-4nuslh6RJa/S1pmkLEahRkEKNSDAj50HnLlqmiU+GUaefUJtGWi6sLQzLfmYCI04"></script>
+  <script src="./app.js" integrity="sha384-sYsUXhm/7sfKOTEZorsKk3J2m6L8+Y6pL1+FZYDnz6icKrN2ZWgUl2ZSPrhO6LV9"></script>
   <script src="./sign.js" integrity="sha384-yhjRm4ZfAMYdB7TxgZRc84VpEplsKXjINw/r1v8IX860L9N8QRvnujTwLvzoX0T3"></script>
 </body>
 </html>

@@ -272,6 +272,10 @@ html, body {
   padding: 11px 14px;
 }
 
+.dropzone .dz-types {
+  color: var(--text-2);
+}
+
 /* Buttons */
 .btn {
   display: inline-flex;
