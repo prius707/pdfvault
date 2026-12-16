@@ -4,6 +4,8 @@ Small, zero-dependency **PDF 2.0 AES-256 (R=6) & Argon2id Vault** protector, com
 
 **Live Web App:** https://pdf.prius.observer/
 
+**New here or reinstalling?** Read [INSTALL.md](INSTALL.md) (step by step, no experience needed). What changed: [CHANGELOG.md](CHANGELOG.md). Offline download: [latest release](https://github.com/prius707/pdfvault/releases/latest).
+
 > **Zero Uploads — 100% Local:** All PDF parsing, combining, AES-256 (R=6) encryption, Argon2id `.pdfvault` encryption, decryption, signing, redaction, and CSPRNG password generation run inside your browser's WebAssembly sandbox (`web/pdfvault.wasm`, 181 KB). No bytes leave your device.
 
 ## Highlights
@@ -23,7 +25,7 @@ Small, zero-dependency **PDF 2.0 AES-256 (R=6) & Argon2id Vault** protector, com
 
 ## Ways to Use
 1. **Browser (Mac, Windows, Linux, iOS):** open https://pdf.prius.observer/
-2. **Offline single file (any OS):** download `PDFVault.html` (~440 KB, strict `connect-src 'none'` CSP) and double-click it. Everything works offline except page previews in Sign & Edit and Black out, which need the page renderer (pdf.js) that ships with the hosted app.
+2. **Offline single file (any OS):** download `PDFVault.html` from the [latest release](https://github.com/prius707/pdfvault/releases/latest) (~440 KB, strict `connect-src 'none'` CSP) and double-click it. Everything works offline except page previews in Sign & Edit and Black out, which need the page renderer (pdf.js) that ships with the hosted app.
 3. **Self-host on your own domain:** see [`deploy/README.md`](deploy/README.md) for hardened Caddy, Nginx, and Python static-server configs.
 
 ## Verify what you run
