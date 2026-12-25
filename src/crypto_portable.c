@@ -302,16 +302,7 @@ static const uint8_t RSBOX[256] = {
     0x17,0x2b,0x04,0x7e,0xba,0x77,0xd6,0x26,0xe1,0x69,0x14,0x63,0x55,0x21,0x0c,0x7d
 };
 
-static inline uint8_t xtime(uint8_t x) { return (uint8_t)((x << 1) ^ ((x & 0x80) ? 0x1b : 0)); }
-static inline uint8_t gmul(uint8_t a, uint8_t b) {
-    uint8_t p = 0;
-    for (int i = 0; i < 8; i++) {
-        if (b & 1) p ^= a;
-        a = xtime(a);
-        b >>= 1;
-    }
-    return p;
-}
+static inline uint8_t xtime(uint8_t x) { return (uint8_t)((x << 1) ^ ((x >> 7) * 0x1b)); }
 
 typedef struct {
     uint8_t rk[240];
@@ -382,11 +373,16 @@ static void aes_dec_block(const aes_ctx *ctx, const uint8_t in[16], uint8_t out[
         if (r > 0) {
             for (int c = 0; c < 4; c++) {
                 int i = c * 4;
-                uint8_t a0=s[i], a1=s[i+1], a2=s[i+2], a3=s[i+3];
-                s[i]   = gmul(a0,14)^gmul(a1,11)^gmul(a2,13)^gmul(a3,9);
-                s[i+1] = gmul(a0,9)^gmul(a1,14)^gmul(a2,11)^gmul(a3,13);
-                s[i+2] = gmul(a0,13)^gmul(a1,9)^gmul(a2,14)^gmul(a3,11);
-                s[i+3] = gmul(a0,11)^gmul(a1,13)^gmul(a2,9)^gmul(a3,14);
+                uint8_t a0 = s[i], a1 = s[i+1], a2 = s[i+2], a3 = s[i+3];
+                /* InvMixColumns = MixColumns * M^2, where M^2(a) XORs u = 4*(a0^a2) and v = 4*(a1^a3) */
+                uint8_t u = xtime(xtime((uint8_t)(a0 ^ a2)));
+                uint8_t v = xtime(xtime((uint8_t)(a1 ^ a3)));
+                a0 ^= u; a1 ^= v; a2 ^= u; a3 ^= v;
+                uint8_t x = (uint8_t)(a0 ^ a1 ^ a2 ^ a3);
+                s[i]   = (uint8_t)(a0 ^ x ^ xtime((uint8_t)(a0 ^ a1)));
+                s[i+1] = (uint8_t)(a1 ^ x ^ xtime((uint8_t)(a1 ^ a2)));
+                s[i+2] = (uint8_t)(a2 ^ x ^ xtime((uint8_t)(a2 ^ a3)));
+                s[i+3] = (uint8_t)(a3 ^ x ^ xtime((uint8_t)(a3 ^ a0)));
             }
         }
     }
@@ -446,30 +442,94 @@ bool pv_aes256_ecb_decrypt_block(const uint8_t key[32], const uint8_t in[16], ui
     return true;
 }
 
-/* --- NIST SP 800-38D AES-256-GCM (portable POSIX verification backend) --- */
-static void ghash_mul(uint8_t X[16], const uint8_t H[16]) {
-    uint8_t Z[16] = {0}, V[16];
-    memcpy(V, H, 16);
-    for (int i = 0; i < 128; i++) {
-        if ((X[i >> 3] >> (7 - (i & 7))) & 1) {
-            for (int k = 0; k < 16; k++) Z[k] ^= V[k];
-        }
-        uint8_t lsb = V[15] & 1;
-        for (int k = 15; k > 0; k--) V[k] = (uint8_t)((V[k] >> 1) | (V[k - 1] << 7));
-        V[0] >>= 1;
-        if (lsb) V[0] ^= 0xe1;
-    }
-    memcpy(X, Z, 16);
+/* --- NIST SP 800-38D AES-256-GCM (4-bit Shoup GHASH table, 64-bit word ops) --- */
+typedef struct {
+    uint64_t hi[16];
+    uint64_t lo[16];
+} ghash_table;
+
+static inline uint64_t load64_be(const uint8_t p[8]) {
+    return ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48) |
+           ((uint64_t)p[2] << 40) | ((uint64_t)p[3] << 32) |
+           ((uint64_t)p[4] << 24) | ((uint64_t)p[5] << 16) |
+           ((uint64_t)p[6] << 8)  | (uint64_t)p[7];
 }
 
-static void ghash_update(uint8_t Y[16], const uint8_t H[16], const uint8_t *data, size_t len) {
+static inline void store64_be(uint8_t p[8], uint64_t v) {
+    p[0] = (uint8_t)(v >> 56); p[1] = (uint8_t)(v >> 48);
+    p[2] = (uint8_t)(v >> 40); p[3] = (uint8_t)(v >> 32);
+    p[4] = (uint8_t)(v >> 24); p[5] = (uint8_t)(v >> 16);
+    p[6] = (uint8_t)(v >> 8);  p[7] = (uint8_t)(v);
+}
+
+static void ghash_init(ghash_table *t, const uint8_t H[16]) {
+    t->hi[0] = 0;
+    t->lo[0] = 0;
+    uint64_t vh = load64_be(H);
+    uint64_t vl = load64_be(H + 8);
+    t->hi[8] = vh;
+    t->lo[8] = vl;
+    for (int i = 4; i > 0; i >>= 1) {
+        uint64_t lsb = vl & 1ULL;
+        vl = (vl >> 1) | (vh << 63);
+        vh = (vh >> 1) ^ (lsb ? 0xe100000000000000ULL : 0ULL);
+        t->hi[i] = vh;
+        t->lo[i] = vl;
+    }
+    for (int i = 2; i < 16; i <<= 1) {
+        for (int j = 1; j < i; j++) {
+            t->hi[i + j] = t->hi[i] ^ t->hi[j];
+            t->lo[i + j] = t->lo[i] ^ t->lo[j];
+        }
+    }
+}
+
+static void ghash_mul(uint8_t X[16], const ghash_table *t) {
+    static const uint16_t R[16] = {
+        0x0000, 0x1c20, 0x3840, 0x2460, 0x7080, 0x6ca0, 0x48c0, 0x54e0,
+        0xe100, 0xfd20, 0xd940, 0xc560, 0x9180, 0x8da0, 0xa9c0, 0xb5e0
+    };
+    uint8_t lo = X[15] & 0x0f;
+    uint64_t zh = t->hi[lo];
+    uint64_t zl = t->lo[lo];
+
+    uint8_t hi = X[15] >> 4;
+    uint64_t rem = zl & 0x0f;
+    zl = (zl >> 4) | (zh << 60);
+    zh = (zh >> 4) ^ ((uint64_t)R[rem] << 48);
+    zh ^= t->hi[hi];
+    zl ^= t->lo[hi];
+
+    for (int i = 14; i >= 0; i--) {
+        lo = X[i] & 0x0f;
+        rem = zl & 0x0f;
+        zl = (zl >> 4) | (zh << 60);
+        zh = (zh >> 4) ^ ((uint64_t)R[rem] << 48);
+        zh ^= t->hi[lo];
+        zl ^= t->lo[lo];
+
+        hi = X[i] >> 4;
+        rem = zl & 0x0f;
+        zl = (zl >> 4) | (zh << 60);
+        zh = (zh >> 4) ^ ((uint64_t)R[rem] << 48);
+        zh ^= t->hi[hi];
+        zl ^= t->lo[hi];
+    }
+    store64_be(X, zh);
+    store64_be(X + 8, zl);
+}
+
+static void ghash_update(uint8_t Y[16], const ghash_table *t, const uint8_t *data, size_t len) {
     size_t off = 0;
-    while (off < len) {
-        size_t take = len - off;
-        if (take > 16) take = 16;
-        for (size_t i = 0; i < take; i++) Y[i] ^= data[off + i];
-        ghash_mul(Y, H);
-        off += take;
+    while (off + 16 <= len) {
+        for (int i = 0; i < 16; i++) Y[i] ^= data[off + i];
+        ghash_mul(Y, t);
+        off += 16;
+    }
+    if (off < len) {
+        size_t rem = len - off;
+        for (size_t i = 0; i < rem; i++) Y[i] ^= data[off + i];
+        ghash_mul(Y, t);
     }
 }
 
@@ -487,20 +547,21 @@ static void gcm_compute_tag(const aes_ctx *ctx, const uint8_t H[16], const uint8
                             const uint8_t *aad, size_t aad_len,
                             const uint8_t *ct, size_t ct_len,
                             uint8_t tag[16]) {
+    ghash_table gt;
+    ghash_init(&gt, H);
     uint8_t Y[16] = {0};
-    if (aad && aad_len) ghash_update(Y, H, aad, aad_len);
-    if (ct && ct_len) ghash_update(Y, H, ct, ct_len);
+    if (aad && aad_len) ghash_update(Y, &gt, aad, aad_len);
+    if (ct && ct_len) ghash_update(Y, &gt, ct, ct_len);
     uint8_t lens[16];
     uint64_t ab = (uint64_t)aad_len * 8, cb = (uint64_t)ct_len * 8;
-    for (int i = 0; i < 8; i++) {
-        lens[i]     = (uint8_t)(ab >> (56 - i * 8));
-        lens[8 + i] = (uint8_t)(cb >> (56 - i * 8));
-    }
-    ghash_update(Y, H, lens, 16);
+    store64_be(lens, ab);
+    store64_be(lens + 8, cb);
+    ghash_update(Y, &gt, lens, 16);
     uint8_t S[16];
     aes_enc_block(ctx, J0, S);
     for (int i = 0; i < 16; i++) tag[i] = Y[i] ^ S[i];
     pv_secure_zero(S, sizeof(S));
+    pv_secure_zero(&gt, sizeof(gt));
 }
 
 static void gcm_ctr_crypt(const aes_ctx *ctx, const uint8_t J0[16],
