@@ -16,12 +16,7 @@ typedef enum {
 
 typedef struct {
     int effective_bits;
-    int score; /* 0..5 */
     int byte_len;
-    bool exceeds_pdf_limit;
-    char label[48];
-    char crack_time_pdf[48];   /* AI + 8x GPU rig @ 1,000,000 guesses/sec (PDF R=6) */
-    char crack_time_vault[48]; /* AI + 8x GPU rig @ ~5,000 guesses/sec (Argon2id 64 MiB, 4 passes) */
     char warnings[192];
 } pv_pw_analysis;
 
@@ -31,10 +26,6 @@ bool pv_generate_preset(pv_pw_preset preset, char *out, size_t out_cap);
 /* Preset display name and short id (e.g. "pq42"). */
 const char *pv_preset_label(pv_pw_preset preset);
 const char *pv_preset_cli_name(pv_pw_preset preset);
-
-/* Convenience wrappers */
-bool pv_generate_strong_password(int length, char *out, size_t out_cap);
-bool pv_generate_passphrase(int word_count, char *out, size_t out_cap);
 
 void pv_analyze_password(const char *pw, pv_pw_analysis *out);
 

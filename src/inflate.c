@@ -277,68 +277,62 @@ static uint8_t paeth(uint8_t a, uint8_t b, uint8_t c) {
 bool pv_unpredict(const uint8_t *src, size_t src_len,
                   int predictor, int columns, int colors, int bpc,
                   uint8_t **out, size_t *out_len) {
-    if (predictor <= 1) {
-        uint8_t *copy = (uint8_t *)malloc(src_len ? src_len : 1);
-        if (!copy) return false;
-        if (src_len) memcpy(copy, src, src_len);
-        *out = copy;
-        *out_len = src_len;
-        return true;
-    }
-    if (columns <= 0) columns = 1;
-    if (colors <= 0) colors = 1;
-    if (bpc <= 0) bpc = 8;
+    if (predictor > 1) {
+        if (columns <= 0) columns = 1;
+        if (colors <= 0) colors = 1;
+        if (bpc <= 0) bpc = 8;
 
-    size_t bpp = (size_t)((colors * bpc + 7) / 8);
-    size_t row_bytes = (size_t)((columns * colors * bpc + 7) / 8);
-    if (row_bytes == 0) return false;
+        size_t bpp = (size_t)((colors * bpc + 7) / 8);
+        size_t row_bytes = (size_t)((columns * colors * bpc + 7) / 8);
+        if (row_bytes == 0) return false;
 
-    if (predictor == 2) {
-        uint8_t *res = (uint8_t *)malloc(src_len ? src_len : 1);
-        if (!res) return false;
-        memcpy(res, src, src_len);
-        if (bpc == 8) {
-            for (size_t rs = 0; rs + row_bytes <= src_len; rs += row_bytes) {
-                for (size_t i = bpp; i < row_bytes; i++) {
-                    res[rs + i] = (uint8_t)(res[rs + i] + res[rs + i - bpp]);
+        if (predictor == 2) {
+            uint8_t *res = (uint8_t *)malloc(src_len ? src_len : 1);
+            if (!res) return false;
+            if (src_len) memcpy(res, src, src_len);
+            if (bpc == 8) {
+                for (size_t rs = 0; rs + row_bytes <= src_len; rs += row_bytes) {
+                    for (size_t i = bpp; i < row_bytes; i++) {
+                        res[rs + i] = (uint8_t)(res[rs + i] + res[rs + i - bpp]);
+                    }
                 }
             }
+            *out = res;
+            *out_len = src_len;
+            return true;
         }
-        *out = res;
-        *out_len = src_len;
-        return true;
-    }
 
-    if (predictor >= 10 && predictor <= 15) {
-        size_t stride = row_bytes + 1;
-        size_t rows = src_len / stride;
-        uint8_t *res = (uint8_t *)calloc(rows ? rows * row_bytes : 1, 1);
-        uint8_t *prev = (uint8_t *)calloc(row_bytes, 1);
-        if (!res || !prev) { free(res); free(prev); return false; }
+        if (predictor >= 10 && predictor <= 15) {
+            size_t stride = row_bytes + 1;
+            size_t rows = src_len / stride;
+            uint8_t *res = (uint8_t *)calloc(rows ? rows * row_bytes : 1, 1);
+            uint8_t *prev = (uint8_t *)calloc(row_bytes, 1);
+            if (!res || !prev) { free(res); free(prev); return false; }
 
-        for (size_t r = 0; r < rows; r++) {
-            uint8_t filt = src[r * stride];
-            const uint8_t *srow = src + r * stride + 1;
-            uint8_t *drow = res + r * row_bytes;
-            for (size_t i = 0; i < row_bytes; i++) {
-                uint8_t left   = (i >= bpp) ? drow[i - bpp] : 0;
-                uint8_t up     = prev[i];
-                uint8_t upleft = (i >= bpp) ? prev[i - bpp] : 0;
-                switch (filt) {
-                    case 0: drow[i] = srow[i]; break;
-                    case 1: drow[i] = (uint8_t)(srow[i] + left); break;
-                    case 2: drow[i] = (uint8_t)(srow[i] + up); break;
-                    case 3: drow[i] = (uint8_t)(srow[i] + (uint8_t)(((int)left + (int)up) / 2)); break;
-                    case 4: drow[i] = (uint8_t)(srow[i] + paeth(left, up, upleft)); break;
-                    default: drow[i] = srow[i]; break;
+            for (size_t r = 0; r < rows; r++) {
+                uint8_t filt = src[r * stride];
+                const uint8_t *srow = src + r * stride + 1;
+                uint8_t *drow = res + r * row_bytes;
+                for (size_t i = 0; i < row_bytes; i++) {
+                    uint8_t left   = (i >= bpp) ? drow[i - bpp] : 0;
+                    uint8_t up     = prev[i];
+                    uint8_t upleft = (i >= bpp) ? prev[i - bpp] : 0;
+                    switch (filt) {
+                        case 0: drow[i] = srow[i]; break;
+                        case 1: drow[i] = (uint8_t)(srow[i] + left); break;
+                        case 2: drow[i] = (uint8_t)(srow[i] + up); break;
+                        case 3: drow[i] = (uint8_t)(srow[i] + (uint8_t)(((int)left + (int)up) / 2)); break;
+                        case 4: drow[i] = (uint8_t)(srow[i] + paeth(left, up, upleft)); break;
+                        default: drow[i] = srow[i]; break;
+                    }
                 }
+                memcpy(prev, drow, row_bytes);
             }
-            memcpy(prev, drow, row_bytes);
+            free(prev);
+            *out = res;
+            *out_len = rows * row_bytes;
+            return true;
         }
-        free(prev);
-        *out = res;
-        *out_len = rows * row_bytes;
-        return true;
     }
 
     uint8_t *copy = (uint8_t *)malloc(src_len ? src_len : 1);

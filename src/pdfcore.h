@@ -60,9 +60,6 @@ typedef struct {
     char password_status[64];
 } pv_inspect_report;
 
-int32_t pv_compute_permissions_int(pv_permissions p);
-void pv_format_permissions(int32_t p, char *out, size_t cap);
-
 /* Combine 1..N PDFs (with optional page ranges, bookmarks, dedup, auto-unlock) & encrypt PDF 2.0 AES-256 R=6. */
 bool pv_combine_and_encrypt(const pv_pdf_input *inputs, size_t count,
                             const pv_protect_opts *opts,
