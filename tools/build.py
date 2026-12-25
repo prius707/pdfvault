@@ -29,6 +29,7 @@ DOCS = os.path.join(ROOT, "docs")
 
 WASM_SRCS = ["crypto.c", "crypto_portable.c", "argon2.c", "vault.c", "password.c",
              "pdfcore.c", "inflate.c", "wasm_api.c"]
+WASM_FAST_SRCS = {"argon2.c", "crypto_portable.c"}
 WEB_FILES = ["index.html", "style.css", "engine.js", "worker.js", "app.js", "sign.js", "pdfvault.wasm"]
 VENDOR_FILES = ["pdf.min.mjs", "pdf.worker.min.mjs", "pdf.worker.shim.mjs", "polyfills.mjs"]
 
@@ -59,10 +60,18 @@ def run(cmd):
 
 def build_wasm(zig):
     print("[1] compiling pdfvault.wasm")
-    run([zig, "cc", "-target", "wasm32-wasi", "-mexec-model=reactor", "-Os", "-std=c11",
-         "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-sign-compare",
-         "-Wl,-z,stack-size=16777216", "-Wl,--strip-all",
-         *[os.path.join("src", s) for s in WASM_SRCS], "-o", os.path.join("web", "pdfvault.wasm")])
+    common = [zig, "cc", "-target", "wasm32-wasi", "-std=c11",
+              "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-sign-compare"]
+    with tempfile.TemporaryDirectory() as td:
+        objs = []
+        for s in WASM_SRCS:
+            opt = "-O2" if s in WASM_FAST_SRCS else "-Os"
+            obj = os.path.join(td, s + ".o")
+            run(common + [opt, "-c", os.path.join("src", s), "-o", obj])
+            objs.append(obj)
+        run([zig, "cc", "-target", "wasm32-wasi", "-mexec-model=reactor", "-Os",
+             "-Wl,-z,stack-size=16777216", "-Wl,--strip-all",
+             *objs, "-o", os.path.join("web", "pdfvault.wasm")])
     # The JS bridge only provides env.pv_host_random: any other import would fail to instantiate
     mod = read(os.path.join(WEB, "pdfvault.wasm"), "rb")
     check = subprocess.run(["node", "-e",

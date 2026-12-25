@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,8 +33,22 @@ bool pv_random_bytes(uint8_t *out, size_t len) {
 #endif
 
 void pv_secure_zero(void *ptr, size_t len) {
+    if (!ptr || len == 0) return;
     volatile uint8_t *p = (volatile uint8_t *)ptr;
-    while (len--) *p++ = 0;
+    while (len > 0 && ((uintptr_t)p & 7u) != 0) {
+        *p++ = 0;
+        len--;
+    }
+    volatile uint64_t *p64 = (volatile uint64_t *)p;
+    while (len >= 8) {
+        *p64++ = 0;
+        len -= 8;
+    }
+    p = (volatile uint8_t *)p64;
+    while (len > 0) {
+        *p++ = 0;
+        len--;
+    }
 }
 
 size_t pv_prepare_password_utf8(const char *pw, uint8_t out[128]) {
