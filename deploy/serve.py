@@ -16,10 +16,12 @@ Examples:
 
 import argparse
 import functools
+import gzip
 import http.server
 import os
 import ssl
 import sys
+import threading
 
 ALLOWED_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -47,6 +49,43 @@ CSP = (
     "frame-ancestors 'none'; "
     "base-uri 'none';"
 )
+
+
+_GZIP_CACHE = {}
+_GZIP_CACHE_LOCK = threading.Lock()
+
+
+def _accepts_gzip(header_val: str) -> bool:
+    if not header_val:
+        return False
+    for part in header_val.split(","):
+        token = part.split(";", 1)[0].strip().lower()
+        if token == "gzip":
+            return True
+    return False
+
+
+def _load_asset(full_path: str, want_gzip: bool):
+    st = os.stat(full_path)
+    key = (full_path, st.st_mtime_ns, st.st_size)
+    with _GZIP_CACHE_LOCK:
+        cached = _GZIP_CACHE.get(key)
+    if cached is None:
+        with open(full_path, "rb") as f:
+            raw = f.read()
+        gz = gzip.compress(raw, compresslevel=6) if len(raw) >= 1024 else None
+        if gz is not None and len(gz) >= len(raw):
+            gz = None
+        cached = (raw, gz)
+        with _GZIP_CACHE_LOCK:
+            # Drop any stale entries for the same path
+            for old_key in [k for k in _GZIP_CACHE if k[0] == full_path]:
+                del _GZIP_CACHE[old_key]
+            _GZIP_CACHE[key] = cached
+    raw, gz = cached
+    if want_gzip and gz is not None:
+        return gz, True
+    return raw, False
 
 
 class HardenedHandler(http.server.BaseHTTPRequestHandler):
@@ -90,9 +129,9 @@ class HardenedHandler(http.server.BaseHTTPRequestHandler):
 
         filename, mime = entry
         full_path = os.path.join(self.web_dir, filename)
+        want_gzip = _accepts_gzip(self.headers.get("Accept-Encoding", ""))
         try:
-            with open(full_path, "rb") as f:
-                data = f.read()
+            data, is_gz = _load_asset(full_path, want_gzip)
         except OSError:
             self.send_response(404)
             self._send_security_headers()
@@ -102,6 +141,9 @@ class HardenedHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self._send_security_headers()
         self.send_header("Content-Type", mime)
+        self.send_header("Vary", "Accept-Encoding")
+        if is_gz:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         if not head_only:
