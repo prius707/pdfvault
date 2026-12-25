@@ -1648,6 +1648,8 @@ typedef struct {
     stream_dedup_entry *dedup;
     size_t dedup_len;
     size_t dedup_cap;
+    int *dedup_ht;             /* open-addressed hash table: 0 = empty, else index+1 into dedup[] */
+    size_t dedup_ht_cap;       /* power of 2 */
     int dedup_hits;
     int sanitized_items;
 
@@ -1674,6 +1676,7 @@ static void wdoc_init(writer_doc *w, bool dedup) {
 static void wdoc_free(writer_doc *w) {
     free(w->objs);
     free(w->dedup);
+    free(w->dedup_ht);
     free(w->jobs);
     arena_free(&w->arena);
 }
@@ -1692,11 +1695,38 @@ static int wdoc_alloc(writer_doc *w) {
     return id;
 }
 
+static inline size_t dedup_bucket(const uint8_t hash[32], size_t mask) {
+    uint32_t h = (uint32_t)hash[0] | ((uint32_t)hash[1] << 8) |
+                 ((uint32_t)hash[2] << 16) | ((uint32_t)hash[3] << 24);
+    return (size_t)h & mask;
+}
+
 static int wdoc_dedup_lookup(const writer_doc *w, const uint8_t hash[32]) {
-    for (size_t i = 0; i < w->dedup_len; i++) {
-        if (memcmp(w->dedup[i].hash, hash, 32) == 0) return w->dedup[i].obj_id;
+    if (!w->dedup_ht || w->dedup_ht_cap == 0) return 0;
+    size_t mask = w->dedup_ht_cap - 1;
+    size_t slot = dedup_bucket(hash, mask);
+    for (;;) {
+        int idx = w->dedup_ht[slot];
+        if (idx == 0) return 0;
+        const stream_dedup_entry *e = &w->dedup[idx - 1];
+        if (memcmp(e->hash, hash, 32) == 0) return e->obj_id;
+        slot = (slot + 1) & mask;
     }
-    return 0;
+}
+
+static bool wdoc_dedup_rehash(writer_doc *w, size_t new_cap) {
+    int *ht = (int *)calloc(new_cap, sizeof(int));
+    if (!ht) return false;
+    size_t mask = new_cap - 1;
+    for (size_t i = 0; i < w->dedup_len; i++) {
+        size_t slot = dedup_bucket(w->dedup[i].hash, mask);
+        while (ht[slot] != 0) slot = (slot + 1) & mask;
+        ht[slot] = (int)(i + 1);
+    }
+    free(w->dedup_ht);
+    w->dedup_ht = ht;
+    w->dedup_ht_cap = new_cap;
+    return true;
 }
 
 static void wdoc_dedup_insert(writer_doc *w, const uint8_t hash[32], int id) {
@@ -1707,9 +1737,18 @@ static void wdoc_dedup_insert(writer_doc *w, const uint8_t hash[32], int id) {
         w->dedup = nd;
         w->dedup_cap = ncap;
     }
-    memcpy(w->dedup[w->dedup_len].hash, hash, 32);
-    w->dedup[w->dedup_len].obj_id = id;
+    if ((w->dedup_len + 1) * 2 > w->dedup_ht_cap) {
+        size_t nht = w->dedup_ht_cap ? w->dedup_ht_cap * 2 : 128;
+        if (!wdoc_dedup_rehash(w, nht)) return;
+    }
+    size_t idx = w->dedup_len;
+    memcpy(w->dedup[idx].hash, hash, 32);
+    w->dedup[idx].obj_id = id;
     w->dedup_len++;
+    size_t mask = w->dedup_ht_cap - 1;
+    size_t slot = dedup_bucket(hash, mask);
+    while (w->dedup_ht[slot] != 0) slot = (slot + 1) & mask;
+    w->dedup_ht[slot] = (int)(idx + 1);
 }
 
 static bool hash_copied_stream(const pdf_obj *stm, uint8_t out_hash[32]) {
