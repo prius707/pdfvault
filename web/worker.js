@@ -37,66 +37,8 @@ self.onmessage = async function (ev) {
 
     if (!engine) throw new Error('PDFVault WASM engine not initialized.');
 
-    if (msg.cmd === 'generate') {
-      const password = engine.generatePreset(msg.presetId);
-      const analysis = engine.analyzePassword(password);
-      reply({ id, ok: true, result: { password, analysis } });
-      return;
-    }
-
-    if (msg.cmd === 'generateKeyfile') {
-      const bytes = engine.generateKeyfile(msg.len || 32);
-      reply({ id, ok: true, result: { bytes: bytes.buffer } }, [bytes.buffer]);
-      return;
-    }
-
-    if (msg.cmd === 'analyze') {
-      const analysis = engine.analyzePassword(msg.password || '');
-      reply({ id, ok: true, result: analysis });
-      return;
-    }
-
-    if (msg.cmd === 'inspect') {
-      const kf = msg.keyfileBytes ? new Uint8Array(msg.keyfileBytes) : null;
-      const report = engine.inspect(new Uint8Array(msg.bytes), msg.testPassword || '', kf);
-      reply({ id, ok: true, result: report });
-      return;
-    }
-
-    if (msg.cmd === 'decrypt') {
-      const kf = msg.keyfileBytes ? new Uint8Array(msg.keyfileBytes) : null;
-      const res = engine.decrypt(new Uint8Array(msg.bytes), msg.password || '', kf);
-      reply({ id, ok: true, result: { info: res.info, bytes: res.bytes.buffer } }, [res.bytes.buffer]);
-      return;
-    }
-
-    if (msg.cmd === 'combine') {
-      const inputs = (msg.inputs || []).map((it) => ({
-        bytes: new Uint8Array(it.bytes),
-        name: it.name,
-        pages: it.pages,
-        unlockPassword: it.unlockPassword
-      }));
-      const opts = Object.assign({}, msg.opts || {});
-      if (opts.keyfileBytes) opts.keyfileBytes = new Uint8Array(opts.keyfileBytes);
-      const res = engine.combineAndEncrypt(inputs, opts);
-      reply({ id, ok: true, result: { info: res.info, bytes: res.bytes.buffer } }, [res.bytes.buffer]);
-      return;
-    }
-
-    if (msg.cmd === 'pageBoxes') {
-      const boxes = engine.pageBoxes(new Uint8Array(msg.bytes), msg.unlockPassword || '');
-      reply({ id, ok: true, result: boxes });
-      return;
-    }
-
-    if (msg.cmd === 'applyEdits') {
-      const res = engine.applyEdits(new Uint8Array(msg.bytes), msg.unlockPassword || '', msg.edits || []);
-      reply({ id, ok: true, result: { info: res.info, bytes: res.bytes.buffer } }, [res.bytes.buffer]);
-      return;
-    }
-
-    throw new Error('Unknown command: ' + msg.cmd);
+    const out = self.PDFVaultEngine.dispatchCommand(engine, msg.cmd, msg);
+    reply({ id, ok: true, result: out.result }, out.transfer);
   } catch (err) {
     /* A WebAssembly trap (e.g. out-of-bounds, out of memory) can leave the instance's heap
        inconsistent: tell the app to replace this worker before the next job. */

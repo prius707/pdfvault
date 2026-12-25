@@ -107,10 +107,7 @@ bool pv_algorithm_2b(const uint8_t *pw, size_t pw_len,
 
     uint8_t K[64];
     size_t K_len = 32;
-    if (!pv_sha256(init_buf, init_len, K)) {
-        pv_secure_zero(init_buf, sizeof(init_buf));
-        return false;
-    }
+    pv_sha256(init_buf, init_len, K);
     pv_secure_zero(init_buf, sizeof(init_buf));
 
     size_t max_k1 = (127 + 64 + 48) * 64;
@@ -137,11 +134,10 @@ bool pv_algorithm_2b(const uint8_t *pw, size_t pw_len,
         unsigned sum = 0;
         for (int i = 0; i < 16; i++) sum += E[i];
         switch (sum % 3) {
-            case 0: ok = pv_sha256(E, k1_len, K); K_len = 32; break;
-            case 1: ok = pv_sha384(E, k1_len, K); K_len = 48; break;
-            default: ok = pv_sha512(E, k1_len, K); K_len = 64; break;
+            case 0: pv_sha256(E, k1_len, K); K_len = 32; break;
+            case 1: pv_sha384(E, k1_len, K); K_len = 48; break;
+            default: pv_sha512(E, k1_len, K); K_len = 64; break;
         }
-        if (!ok) break;
 
         if (round >= 64 && (int)E[k1_len - 1] <= round - 32) break;
     }
@@ -167,11 +163,9 @@ bool pv_r6_generate_params(const char *user_pw, const char *owner_pw,
     size_t olen = 0;
     if (owner_pw && owner_pw[0]) {
         olen = pv_prepare_password_utf8(owner_pw, opw);
-        out->generated_owner = false;
     } else {
         if (!pv_random_bytes(opw, 32)) { pv_secure_zero(upw, sizeof(upw)); return false; }
         olen = 32;
-        out->generated_owner = true;
     }
 
     uint8_t u_salt[16], o_salt[16], u_key[32], o_key[32], perms_plain[16];
@@ -203,8 +197,8 @@ bool pv_r6_generate_params(const char *user_pw, const char *owner_pw,
         perms_plain[4] = perms_plain[5] = perms_plain[6] = perms_plain[7] = 0xff;
         perms_plain[8] = encrypt_metadata ? 'T' : 'F';
         perms_plain[9] = 'a'; perms_plain[10] = 'd'; perms_plain[11] = 'b';
-        ok = pv_random_bytes(perms_plain + 12, 4) &&
-             pv_aes256_ecb_encrypt_block(out->fek, perms_plain, out->Perms);
+        ok = pv_random_bytes(perms_plain + 12, 4);
+        if (ok) pv_aes256_ecb_encrypt_block(out->fek, perms_plain, out->Perms);
     }
 
     pv_secure_zero(upw, sizeof(upw));
@@ -242,8 +236,8 @@ bool pv_r6_authenticate(const uint8_t U[48], const uint8_t O[48],
         ok = true;
         if (Perms && perms_len == 16) {
             uint8_t pdec[16];
-            if (!pv_aes256_ecb_decrypt_block(out_fek, Perms, pdec) ||
-                pdec[9] != 'a' || pdec[10] != 'd' || pdec[11] != 'b') {
+            pv_aes256_ecb_decrypt_block(out_fek, Perms, pdec);
+            if (pdec[9] != 'a' || pdec[10] != 'd' || pdec[11] != 'b') {
                 ok = false;
                 pv_secure_zero(out_fek, 32);
             }
@@ -270,16 +264,22 @@ bool pv_r5_authenticate(const uint8_t U[48], const uint8_t O[48],
 
     memcpy(buf, pw, pw_len);
     memcpy(buf + pw_len, U + 32, 8);
-    if (pv_sha256(buf, pw_len + 8, check) && pv_ct_equal(check, U, 32)) {
+    pv_sha256(buf, pw_len + 8, check);
+    if (pv_ct_equal(check, U, 32)) {
         memcpy(buf + pw_len, U + 40, 8);
-        if (pv_sha256(buf, pw_len + 8, key)) { wrapped = UE; role = "user"; }
+        pv_sha256(buf, pw_len + 8, key);
+        wrapped = UE;
+        role = "user";
     } else {
         memcpy(buf + pw_len, O + 32, 8);
         memcpy(buf + pw_len + 8, U, 48);
-        if (pv_sha256(buf, pw_len + 56, check) && pv_ct_equal(check, O, 32)) {
+        pv_sha256(buf, pw_len + 56, check);
+        if (pv_ct_equal(check, O, 32)) {
             memcpy(buf + pw_len, O + 40, 8);
             memcpy(buf + pw_len + 8, U, 48);
-            if (pv_sha256(buf, pw_len + 56, key)) { wrapped = OE; role = "owner"; }
+            pv_sha256(buf, pw_len + 56, key);
+            wrapped = OE;
+            role = "owner";
         }
     }
     bool ok = wrapped && pv_aes_cbc_decrypt_nopad(key, 32, ZERO_IV, wrapped, 32, out_fek);
@@ -318,14 +318,13 @@ static bool compute_legacy_key(int R, int key_len_bytes, bool encrypt_metadata,
     }
 
     uint8_t digest[16];
-    bool ok = pv_md5(buf, pos, digest);
+    pv_md5(buf, pos, digest);
     pv_secure_zero(buf, cap);
     free(buf);
-    if (!ok) return false;
 
     if (R >= 3) {
         for (int i = 0; i < 50; i++) {
-            if (!pv_md5(digest, (size_t)key_len_bytes, digest)) return false;
+            pv_md5(digest, (size_t)key_len_bytes, digest);
         }
     }
     memcpy(out_key, digest, (size_t)key_len_bytes);
@@ -347,9 +346,8 @@ static bool verify_legacy_user_key(int R, int key_len_bytes,
     memcpy(mbuf, PDF_PADDING, 32);
     if (id0 && id0_len > 0) memcpy(mbuf + 32, id0, id0_len);
     uint8_t h[16];
-    bool ok = pv_md5(mbuf, mlen, h);
+    pv_md5(mbuf, mlen, h);
     free(mbuf);
-    if (!ok) return false;
 
     uint8_t cur[16];
     pv_rc4(key, (size_t)key_len_bytes, h, 16, cur);
@@ -381,7 +379,7 @@ bool pv_legacy_authenticate(int R, int key_len_bytes, bool encrypt_metadata,
 
     /* 2. Try as Owner password (Algorithm 7: recover padded user pw from O) */
     uint8_t ohash[16];
-    if (!pv_md5(padded, 32, ohash)) { pv_secure_zero(padded, sizeof(padded)); return false; }
+    pv_md5(padded, 32, ohash);
     if (R >= 3) {
         for (int i = 0; i < 50; i++) pv_md5(ohash, 16, ohash);
     }

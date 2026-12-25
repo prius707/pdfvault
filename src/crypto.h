@@ -6,14 +6,14 @@
 #include <stdbool.h>
 
 /* Primitives (portable C in crypto_portable.c; randomness comes from the browser's
-   crypto.getRandomValues in WebAssembly, /dev/urandom in native test builds) */
+   crypto.getRandomValues in WebAssembly) */
 bool pv_random_bytes(uint8_t *out, size_t len);
 void pv_secure_zero(void *ptr, size_t len);
 
-bool pv_sha256(const uint8_t *data, size_t len, uint8_t out[32]);
-bool pv_sha384(const uint8_t *data, size_t len, uint8_t out[48]);
-bool pv_sha512(const uint8_t *data, size_t len, uint8_t out[64]);
-bool pv_md5(const uint8_t *data, size_t len, uint8_t out[16]);
+void pv_sha256(const uint8_t *data, size_t len, uint8_t out[32]);
+void pv_sha384(const uint8_t *data, size_t len, uint8_t out[48]);
+void pv_sha512(const uint8_t *data, size_t len, uint8_t out[64]);
+void pv_md5(const uint8_t *data, size_t len, uint8_t out[16]);
 
 /* AES-128 / AES-256 CBC (no padding: len must be multiple of 16) */
 bool pv_aes_cbc_encrypt_nopad(const uint8_t *key, size_t key_len,
@@ -24,11 +24,11 @@ bool pv_aes_cbc_decrypt_nopad(const uint8_t *key, size_t key_len,
                               const uint8_t *in, size_t len, uint8_t *out);
 
 /* AES-256 ECB single 16-byte block */
-bool pv_aes256_ecb_encrypt_block(const uint8_t key[32], const uint8_t in[16], uint8_t out[16]);
-bool pv_aes256_ecb_decrypt_block(const uint8_t key[32], const uint8_t in[16], uint8_t out[16]);
+void pv_aes256_ecb_encrypt_block(const uint8_t key[32], const uint8_t in[16], uint8_t out[16]);
+void pv_aes256_ecb_decrypt_block(const uint8_t key[32], const uint8_t in[16], uint8_t out[16]);
 
 /* AES-256-GCM authenticated encryption (96-bit nonce, 128-bit auth tag) */
-bool pv_aes256_gcm_encrypt(const uint8_t key[32], const uint8_t nonce[12],
+void pv_aes256_gcm_encrypt(const uint8_t key[32], const uint8_t nonce[12],
                            const uint8_t *aad, size_t aad_len,
                            const uint8_t *plain, size_t plain_len,
                            uint8_t *ct, uint8_t tag[16]);
@@ -68,7 +68,6 @@ typedef struct {
     uint8_t Perms[16];
     int32_t P;
     bool encrypt_metadata;
-    bool generated_owner;
 } pv_r6_params;
 
 bool pv_r6_generate_params(const char *user_pw, const char *owner_pw,

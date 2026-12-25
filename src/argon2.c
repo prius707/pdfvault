@@ -130,7 +130,7 @@ static void b2b_final(b2b_state *S, uint8_t *out) {
     pv_secure_zero(S, sizeof(*S));
 }
 
-bool pv_blake2b(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len) {
+static bool pv_blake2b(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len) {
     if (out_len < 1 || out_len > 64) return false;
     b2b_state S;
     b2b_init(&S, out_len);
