@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
 
-  const EXPECTED_WASM_SHA256 = 'bd2374debc201d3d3e3c3e8eb68f097580bedf2ae3b391ff2fdb4b43dc0dfc7f';
+  const EXPECTED_WASM_SHA256 = '7d995d134ebc5683e8c532b256f81be216f1e7879e6ef0e6a5ff65b4aeeeae27';
   const te = new TextEncoder();
   const td = new TextDecoder('utf-8');
 
@@ -268,6 +268,10 @@
         const upw = allocStr(opts.userPassword || '', true);
         const opw = allocStr(opts.ownerPassword || '', true);
         const kb = opts.keyfileBytes && opts.keyfileBytes.length ? allocBytes(opts.keyfileBytes) : null;
+        const unlockKf = (opts.unlockKeyfileBytes && opts.unlockKeyfileBytes.length)
+          ? opts.unlockKeyfileBytes
+          : ((opts.keyfileBytes && opts.keyfileBytes.length) ? opts.keyfileBytes : null);
+        const ukb = unlockKf ? allocBytes(unlockKf) : null;
         try {
           for (const item of inputs) {
             const fb = allocBytes(item.bytes);
@@ -275,7 +279,10 @@
             const pgh = allocStr(item.pages || '', false);
             const ukh = item.unlockPassword ? allocStr(item.unlockPassword, true) : null;
             try {
-              const ok = ex.pv_inputs_add(fb.ptr, fb.len, nh.ptr, pgh.ptr, ukh ? ukh.ptr : 0);
+              const ok = ex.pv_inputs_add_ex(
+                fb.ptr, fb.len, nh.ptr, pgh.ptr, ukh ? ukh.ptr : 0,
+                ukb ? ukb.ptr : 0, ukb ? ukb.len : 0
+              );
               if (!ok) throw new Error(lastError());
             } finally {
               ex.pv_secure_free(fb.ptr, fb.len);
@@ -322,26 +329,30 @@
           freeStr(upw, true);
           freeStr(opw, true);
           if (kb) ex.pv_secure_free(kb.ptr, kb.len);
+          if (ukb) ex.pv_secure_free(ukb.ptr, ukb.len);
         }
       },
 
-      pageBoxes(fileBytes, unlockPassword) {
+      pageBoxes(fileBytes, unlockPassword, keyfileBytes) {
         const fb = allocBytes(fileBytes);
         const ph = unlockPassword ? allocStr(unlockPassword, true) : null;
+        const kb = keyfileBytes && keyfileBytes.length ? allocBytes(keyfileBytes) : null;
         try {
-          const ok = ex.pv_page_boxes(fb.ptr, fb.len, ph ? ph.ptr : 0);
+          const ok = ex.pv_page_boxes_ex(fb.ptr, fb.len, ph ? ph.ptr : 0, kb ? kb.ptr : 0, kb ? kb.len : 0);
           if (!ok) throw new Error(lastError());
           return JSON.parse(readCStr(ex.pv_json_ptr()));
         } finally {
           ex.pv_secure_free(fb.ptr, fb.len);
           freeStr(ph, true);
+          if (kb) ex.pv_secure_free(kb.ptr, kb.len);
         }
       },
 
-      applyEdits(fileBytes, unlockPassword, edits) {
+      applyEdits(fileBytes, unlockPassword, edits, keyfileBytes) {
         ex.pv_edits_reset();
         const fb = allocBytes(fileBytes);
         const ph = unlockPassword ? allocStr(unlockPassword, true) : null;
+        const kb = keyfileBytes && keyfileBytes.length ? allocBytes(keyfileBytes) : null;
         try {
           for (const ed of (edits || [])) {
             let ok = 1;
@@ -418,7 +429,7 @@
             if (!ok) throw new Error(lastError());
           }
 
-          const ok = ex.pv_apply_edits(fb.ptr, fb.len, ph ? ph.ptr : 0);
+          const ok = ex.pv_apply_edits_ex(fb.ptr, fb.len, ph ? ph.ptr : 0, kb ? kb.ptr : 0, kb ? kb.len : 0);
           if (!ok) throw new Error(lastError());
           const info = JSON.parse(readCStr(ex.pv_json_ptr()));
           const bytes = takeOutputBytes();
@@ -427,6 +438,7 @@
           ex.pv_edits_reset();
           ex.pv_secure_free(fb.ptr, fb.len);
           freeStr(ph, true);
+          if (kb) ex.pv_secure_free(kb.ptr, kb.len);
         }
       }
     });
@@ -434,5 +446,18 @@
     return api;
   }
 
-  root.PDFVaultEngine = Object.freeze({ createEngine, EXPECTED_WASM_SHA256 });
+  function sanitizeDownloadName(name, fallback) {
+    let s = String(name == null ? '' : name).replace(/\\/g, '/');
+    const slash = s.lastIndexOf('/');
+    if (slash >= 0) s = s.slice(slash + 1);
+    s = s.replace(/[\u0000-\u001f\u007f]/g, '');
+    s = s.replace(/^\.+/, '');
+    s = s.replace(/[<>:"|?*]/g, '_');
+    s = s.trim();
+    if (!s || s === '.' || s === '..') s = fallback || 'document';
+    if (s.length > 180) s = s.slice(0, 180);
+    return s;
+  }
+
+  root.PDFVaultEngine = Object.freeze({ createEngine, EXPECTED_WASM_SHA256, sanitizeDownloadName });
 })(typeof self !== 'undefined' ? self : globalThis);

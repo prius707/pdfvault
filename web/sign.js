@@ -179,6 +179,8 @@
     /* Protection of the opened file, re-applied on Save so a signed copy never silently
        loses its password: { password, isVault, pValue, memKib, tCost, algorithm } or null */
     source: null,
+    keyfileBytes: null,     /* optional 2FA keyfile used to open / re-protect the current file */
+    keyfileName: '',
     pendingReport: null,    /* inspect report of an encrypted file awaiting its password */
     pdfDoc: null,           /* PDF.js document proxy (null if offline fallback) */
     pageBoxes: [],          /* [{w, h, rot}, ...] from WASM */
@@ -347,10 +349,35 @@
     }
   }
 
+  function syncSignKeyfileUi() {
+    const info = $('signKfInfo');
+    const clearBtn = $('btnSignKfClear');
+    if (!info || !clearBtn) return;
+    info.textContent = '';
+    if (st.keyfileBytes) {
+      const strong = document.createElement('strong');
+      strong.textContent = 'Key file';
+      info.appendChild(strong);
+      info.appendChild(document.createTextNode(': ' + (st.keyfileName || 'keyfile') +
+        ' (' + App.formatBytes(st.keyfileBytes.length) + ')'));
+      clearBtn.classList.remove('hidden');
+    } else {
+      const strong = document.createElement('strong');
+      strong.textContent = 'Key file';
+      info.appendChild(strong);
+      info.appendChild(document.createTextNode(' (optional): add it if the file was protected with one'));
+      clearBtn.classList.add('hidden');
+    }
+  }
+
   async function openSignFile(file) {
     if (!file) return;
     if (!App.isReady()) {
       App.setStatus($('signStatus'), 'err', 'Still starting up — try again in a moment.');
+      return;
+    }
+    if (file.size > 256 * 1024 * 1024) {
+      App.setStatus($('signStatus'), 'err', 'That file is too large (max 256 MB).');
       return;
     }
     App.setStatus($('signStatus'), 'info', 'Opening ' + file.name + '…');
@@ -386,17 +413,22 @@
   async function unlockAndLoadSignFile() {
     if (!st.rawFileBytes) return;
     const pw = $('signUnlockPw').value;
-    if (!pw) {
+    if (!pw && !st.keyfileBytes) {
       App.setStatus($('signStatus'), 'err', 'Type the file\'s password first.');
       return;
     }
     App.setStatus($('signStatus'), 'info', 'Opening…');
     try {
-      const res = await App.rpc('decrypt', { bytes: st.rawFileBytes, password: pw });
+      const res = await App.rpc('decrypt', {
+        bytes: st.rawFileBytes,
+        password: pw,
+        keyfileBytes: st.keyfileBytes
+      });
       const rep = st.pendingReport || {};
       /* Record the protection before the workspace appears, so Save can never run without it */
       st.source = {
         password: pw,
+        keyfileBytes: st.keyfileBytes ? st.keyfileBytes.slice() : null,
         isVault: !!rep.is_vault,
         pValue: typeof rep.p_value === 'number' && rep.p_value !== 0 ? rep.p_value : null,
         memKib: rep.mem_kib || 65536,
@@ -1544,7 +1576,7 @@
       opts: {
         userPassword: s.password,
         ownerPassword: '',
-        keyfileBytes: null,
+        keyfileBytes: s.keyfileBytes || null,
         stripMetadata: false,
         sanitizeActive: false,
         addBookmarks: false,
@@ -1672,11 +1704,34 @@
     ev.preventDefault();
     unlockAndLoadSignFile();
   });
+  if ($('btnSignKfPick')) {
+    $('btnSignKfPick').addEventListener('click', () => $('signKfInput').click());
+    $('signKfInput').addEventListener('change', async () => {
+      const f = $('signKfInput').files && $('signKfInput').files[0];
+      $('signKfInput').value = '';
+      if (!f) return;
+      if (f.size > 1024 * 1024) {
+        App.setStatus($('signStatus'), 'err', 'That key file is too large (max 1 MB).');
+        return;
+      }
+      if (st.keyfileBytes) App.zeroU8(st.keyfileBytes);
+      st.keyfileBytes = new Uint8Array(await f.arrayBuffer());
+      st.keyfileName = f.name;
+      syncSignKeyfileUi();
+    });
+    $('btnSignKfClear').addEventListener('click', () => {
+      if (st.keyfileBytes) App.zeroU8(st.keyfileBytes);
+      st.keyfileBytes = null;
+      st.keyfileName = '';
+      syncSignKeyfileUi();
+    });
+    syncSignKeyfileUi();
+  }
 
   if (typeof App.registerSensitiveProbe === 'function') {
     /* Lets the idle auto-wipe see open documents, edits and session signatures in this tab */
     App.registerSensitiveProbe(() => !!st.workingPdfBytes || !!st.rawFileBytes ||
-      st.annotations.length > 0 || st.savedSigs.length > 0 || !!st.source);
+      st.annotations.length > 0 || st.savedSigs.length > 0 || !!st.source || !!st.keyfileBytes);
   }
 
   if (typeof App.registerWipeHook === 'function') {
@@ -1685,10 +1740,15 @@
       if (st.workingPdfBytes) App.zeroU8(st.workingPdfBytes);
       st.rawFileBytes = null;
       st.workingPdfBytes = null;
+      if (st.source && st.source.keyfileBytes) App.zeroU8(st.source.keyfileBytes);
       st.source = null;
+      if (st.keyfileBytes) App.zeroU8(st.keyfileBytes);
+      st.keyfileBytes = null;
+      st.keyfileName = '';
       st.pendingReport = null;
       syncSaveLabel();
       st.fileName = '';
+      syncSignKeyfileUi();
       if (st.pdfDoc) {
         try { st.pdfDoc.destroy(); } catch (_) {}
         st.pdfDoc = null;

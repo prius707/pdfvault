@@ -11,6 +11,7 @@ typedef struct {
     const char *name;      /* display / bookmark name (UTF-8) */
     const char *pages;     /* optional page range: "1-3, 5, 7-end" or "" / "all" */
     const char *password;  /* optional unlock password if source PDF is encrypted */
+    const char *password_alt; /* optional second try (e.g. password+keyfile derived secret) */
 } pv_pdf_input;
 
 typedef struct {

@@ -23,6 +23,12 @@ bool pv_is_vault_file(const uint8_t *data, size_t len) {
            memcmp(data, VAULT_MAGIC, 8) == 0;
 }
 
+static bool vault_params_ok(uint32_t mem_kib, uint32_t t_cost, uint32_t lanes) {
+    return mem_kib >= PV_VAULT_MIN_MEM_KIB && mem_kib <= PV_VAULT_MAX_MEM_KIB &&
+           t_cost >= PV_VAULT_MIN_T_COST && t_cost <= PV_VAULT_MAX_T_COST &&
+           lanes >= PV_VAULT_MIN_LANES && lanes <= PV_VAULT_MAX_LANES;
+}
+
 bool pv_vault_encrypt(const uint8_t *plain, size_t plain_len, const char *password,
                       uint32_t mem_kib, uint32_t t_cost, uint32_t lanes,
                       uint8_t **out, size_t *out_len,
@@ -34,6 +40,11 @@ bool pv_vault_encrypt(const uint8_t *plain, size_t plain_len, const char *passwo
     if (mem_kib == 0) mem_kib = PV_VAULT_DEFAULT_MEM_KIB;
     if (t_cost == 0) t_cost = PV_VAULT_DEFAULT_T_COST;
     if (lanes == 0) lanes = PV_VAULT_DEFAULT_LANES;
+    if (mem_kib < PV_VAULT_MIN_MEM_KIB) mem_kib = PV_VAULT_MIN_MEM_KIB;
+    if (mem_kib > PV_VAULT_MAX_MEM_KIB) mem_kib = PV_VAULT_MAX_MEM_KIB;
+    if (t_cost < PV_VAULT_MIN_T_COST) t_cost = PV_VAULT_MIN_T_COST;
+    if (t_cost > PV_VAULT_MAX_T_COST) t_cost = PV_VAULT_MAX_T_COST;
+    lanes = PV_VAULT_DEFAULT_LANES;
 
     size_t total = PV_VAULT_HEADER_LEN + plain_len + PV_VAULT_TAG_LEN;
     uint8_t *buf = (uint8_t *)malloc(total);
@@ -95,7 +106,7 @@ bool pv_vault_decrypt(const uint8_t *vault, size_t vault_len, const char *passwo
     uint32_t mem_kib = get_u32_le(vault + 10);
     uint32_t t_cost  = get_u32_le(vault + 14);
     uint32_t lanes   = get_u32_le(vault + 18);
-    if (mem_kib < 8 || mem_kib > 524288u || t_cost < 1 || t_cost > 64 || lanes < 1 || lanes > 16) {
+    if (!vault_params_ok(mem_kib, t_cost, lanes)) {
         if (err_buf && err_cap) snprintf(err_buf, err_cap, "Invalid or unsafe Argon2id parameters in vault header.");
         return false;
     }
@@ -142,6 +153,14 @@ bool pv_vault_inspect(const uint8_t *vault, size_t vault_len, const char *test_p
     out->t_cost  = get_u32_le(vault + 14);
     out->lanes   = get_u32_le(vault + 18);
     out->payload_len = vault_len - PV_VAULT_HEADER_LEN - PV_VAULT_TAG_LEN;
+    if (vault[8] != 1 || vault[9] != 1) {
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "Unsupported vault format version.");
+        return false;
+    }
+    if (!vault_params_ok(out->mem_kib, out->t_cost, out->lanes)) {
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "Invalid or unsafe Argon2id parameters in vault header.");
+        return false;
+    }
 
     if (test_password && test_password[0]) {
         uint8_t *plain = NULL;
