@@ -89,7 +89,22 @@
     return sha256Fallback(u8);
   }
 
-  function createEngine(wasmBytes) {
+  async function verifyWasmBytes(wasmBytes) {
+    const u8 = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
+    const actualHash = await computeSha256Hex(u8);
+    if (actualHash !== EXPECTED_WASM_SHA256) {
+      throw new Error('WASM SHA-256 integrity mismatch (expected ' + EXPECTED_WASM_SHA256.slice(0, 12) + ', got ' + actualHash.slice(0, 12) + '). Refusing to execute.');
+    }
+    return { u8, sha256: actualHash };
+  }
+
+  async function compileVerified(wasmBytes) {
+    const { u8, sha256 } = await verifyWasmBytes(wasmBytes);
+    const module = await WebAssembly.compile(u8);
+    return { module, bytes: u8, sha256 };
+  }
+
+  function createEngine(wasmSource, preVerifiedSha256) {
     let instance = null;
     let ex = null;
     let verifiedSha256 = '';
@@ -149,13 +164,6 @@
     }
 
     async function init() {
-      const u8 = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
-      const actualHash = await computeSha256Hex(u8);
-      if (actualHash !== EXPECTED_WASM_SHA256) {
-        throw new Error('WASM SHA-256 integrity mismatch (expected ' + EXPECTED_WASM_SHA256.slice(0, 12) + ', got ' + actualHash.slice(0, 12) + '). Refusing to execute.');
-      }
-      verifiedSha256 = actualHash;
-
       const imports = {
         env: {
           pv_host_random(ptr, len) {
@@ -170,7 +178,18 @@
         }
       };
 
-      const res = await WebAssembly.instantiate(u8, imports);
+      let res;
+      if (typeof WebAssembly.Module === 'function' && wasmSource instanceof WebAssembly.Module) {
+        if (preVerifiedSha256 !== EXPECTED_WASM_SHA256) {
+          throw new Error('WASM SHA-256 integrity mismatch. Refusing to execute.');
+        }
+        verifiedSha256 = preVerifiedSha256;
+        res = await WebAssembly.instantiate(wasmSource, imports);
+      } else {
+        const { u8, sha256 } = await verifyWasmBytes(wasmSource);
+        verifiedSha256 = sha256;
+        res = await WebAssembly.instantiate(u8, imports);
+      }
       instance = res.instance || res;
       ex = instance.exports;
       if (typeof ex._initialize === 'function') ex._initialize();
@@ -434,5 +453,5 @@
     return api;
   }
 
-  root.PDFVaultEngine = Object.freeze({ createEngine, EXPECTED_WASM_SHA256 });
+  root.PDFVaultEngine = Object.freeze({ createEngine, compileVerified, EXPECTED_WASM_SHA256 });
 })(typeof self !== 'undefined' ? self : globalThis);

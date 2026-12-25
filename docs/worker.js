@@ -20,13 +20,18 @@ self.onmessage = async function (ev) {
 
   try {
     if (msg.cmd === 'init') {
-      let bytes = msg.wasmBytes;
-      if (!bytes) {
-        const resp = await fetch('./pdfvault.wasm', { credentials: 'omit', cache: 'no-store' });
-        if (!resp.ok) throw new Error('Failed to load pdfvault.wasm (HTTP ' + resp.status + ')');
-        bytes = await resp.arrayBuffer();
+      let eng;
+      if (msg.wasmModule && msg.wasmSha256) {
+        eng = self.PDFVaultEngine.createEngine(msg.wasmModule, msg.wasmSha256);
+      } else {
+        let bytes = msg.wasmBytes;
+        if (!bytes) {
+          const resp = await fetch('./pdfvault.wasm', { credentials: 'omit', cache: 'no-store' });
+          if (!resp.ok) throw new Error('Failed to load pdfvault.wasm (HTTP ' + resp.status + ')');
+          bytes = await resp.arrayBuffer();
+        }
+        eng = self.PDFVaultEngine.createEngine(bytes);
       }
-      const eng = self.PDFVaultEngine.createEngine(bytes);
       await eng.init();
       engine = eng; /* only publish a fully initialized engine */
       const presets = engine.getPresets();
