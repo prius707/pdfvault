@@ -2,7 +2,28 @@
 (function () {
   'use strict';
 
+  /* GitHub Pages cannot send frame-ancestors; refuse to run framed so a parent page
+     cannot overlay the password UI. */
+  try {
+    if (window.top !== window.self) {
+      document.documentElement.textContent = 'PDFVault cannot run inside another page.';
+      return;
+    }
+  } catch (_) {
+    document.documentElement.textContent = 'PDFVault cannot run inside another page.';
+    return;
+  }
+
   const $ = (id) => document.getElementById(id);
+  const MAX_FILE_BYTES = 256 * 1024 * 1024;
+  const MAX_KEYFILE_BYTES = 1024 * 1024;
+
+  function sanitizeDownloadName(name, fallback) {
+    if (window.PDFVaultEngine && typeof PDFVaultEngine.sanitizeDownloadName === 'function') {
+      return PDFVaultEngine.sanitizeDownloadName(name, fallback);
+    }
+    return fallback || 'document';
+  }
 
   const IDLE_WIPE_MS = 5 * 60 * 1000;
 
@@ -98,6 +119,7 @@
     [/Authentication failed/, () => 'Wrong password or key file (or the file was changed or damaged).'],
     [/password-protected\. Provide its unlock password|requires its unlock password/, () => 'This file has a password. Type it first.'],
     [/too small to be a valid PDF|Missing %PDF- header|Empty input file|Cannot add empty PDF/, () => 'This doesn\'t look like a PDF file.'],
+    [/PDF is too large|Too many PDF files/, () => 'This file is too large, or there are too many files. Try a smaller PDF (max 256 MB).'],
     [/trailer or cross-reference/, () => 'This PDF looks damaged and can\'t be read.'],
     [/Malformed .*Encrypt/, () => 'This PDF\'s password protection looks damaged.'],
     [/Unsupported PDF encryption handler/, () => 'This PDF uses a kind of protection PDFVault can\'t open.'],
@@ -209,6 +231,7 @@
   window.addEventListener('resize', hideTip, { passive: true });
 
   function triggerDownload(bytes, filename) {
+    filename = sanitizeDownloadName(filename, 'document.pdf');
     const isBin = /\.(pdfvault|key)$/i.test(filename);
     triggerDownloadBlob(new Blob([bytes], { type: isBin ? 'application/octet-stream' : 'application/pdf' }), filename);
   }
@@ -240,7 +263,7 @@
     const central = [];
     let offset = 0;
     for (const f of files) {
-      const name = te.encode(f.name);
+      const name = te.encode(sanitizeDownloadName(f.name, 'document.pdf'));
       const data = f.bytes;
       const crc = crc32(data);
       const lh = new DataView(new ArrayBuffer(30));
@@ -377,6 +400,7 @@
   }
 
   function triggerDownloadBlob(blob, filename) {
+    filename = sanitizeDownloadName(filename, 'download');
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -506,7 +530,7 @@
   }
 
   function makeBatchFilename(origName, vaultMode) {
-    const base = stripExt(origName);
+    const base = sanitizeDownloadName(stripExt(origName), 'document');
     return vaultMode ? base + '.pdfvault' : base + '_protected.pdf';
   }
 
@@ -668,14 +692,17 @@
       }));
       const opts = Object.assign({}, msg.opts || {});
       if (opts.keyfileBytes) opts.keyfileBytes = new Uint8Array(opts.keyfileBytes);
+      if (opts.unlockKeyfileBytes) opts.unlockKeyfileBytes = new Uint8Array(opts.unlockKeyfileBytes);
       const res = eng.combineAndEncrypt(inputs, opts);
       return { info: res.info, bytes: res.bytes.buffer };
     }
     if (cmd === 'pageBoxes') {
-      return eng.pageBoxes(new Uint8Array(msg.bytes), msg.unlockPassword || '');
+      const kf = msg.keyfileBytes ? new Uint8Array(msg.keyfileBytes) : null;
+      return eng.pageBoxes(new Uint8Array(msg.bytes), msg.unlockPassword || '', kf);
     }
     if (cmd === 'applyEdits') {
-      const res = eng.applyEdits(new Uint8Array(msg.bytes), msg.unlockPassword || '', msg.edits || []);
+      const kf = msg.keyfileBytes ? new Uint8Array(msg.keyfileBytes) : null;
+      const res = eng.applyEdits(new Uint8Array(msg.bytes), msg.unlockPassword || '', msg.edits || [], kf);
       return { info: res.info, bytes: res.bytes.buffer };
     }
     throw new Error('Unknown command: ' + cmd);
@@ -947,6 +974,11 @@
       const f = $(inputId).files && $(inputId).files[0];
       $(inputId).value = '';
       if (!f) return;
+      if (f.size > MAX_KEYFILE_BYTES) {
+        setStatus($(scope === 'protect' ? 'protectStatus' : (scope === 'inspect' ? 'inspectStatus' : 'decryptStatus')),
+          'err', 'That key file is too large (max 1 MB).');
+        return;
+      }
       const bytes = new Uint8Array(await f.arrayBuffer());
       const prev = state[scope + 'Kf'];
       if (prev) zeroU8(prev.bytes);
@@ -1212,6 +1244,10 @@
   async function addFilesToQueue(files, prefillUnlockPw) {
     setStatus($('protectStatus'), '', '');
     for (const file of files) {
+      if (file.size > MAX_FILE_BYTES) {
+        setStatus($('protectStatus'), 'err', '"' + file.name + '" is too large (max 256 MB).');
+        continue;
+      }
       let bytes = null;
       let isImage = false;
       let imgDims = '';
@@ -1542,6 +1578,7 @@
       userPassword: pw,
       ownerPassword: ownerPw || '',
       keyfileBytes: hasKf ? state.protectKf.bytes : null,
+      unlockKeyfileBytes: hasKf ? state.protectKf.bytes : null,
       stripMetadata: $('optStripMeta').checked,
       sanitizeActive: $('optSanitize').checked,
       addBookmarks: $('optBookmarks').checked,
@@ -1622,7 +1659,7 @@
           })),
           opts
         });
-        let outName = ($('outputName').value || '').trim();
+        let outName = sanitizeDownloadName(($('outputName').value || '').trim(), vaultMode ? 'combined_protected.pdfvault' : 'combined_protected.pdf');
         if (!outName) outName = vaultMode ? 'combined_protected.pdfvault' : 'combined_protected.pdf';
         if (vaultMode && !outName.toLowerCase().endsWith('.pdfvault')) outName += '.pdfvault';
         if (!vaultMode && !outName.toLowerCase().endsWith('.pdf')) outName += '.pdf';
@@ -1671,6 +1708,7 @@
       userPassword: '',
       ownerPassword: '',
       keyfileBytes: null,
+      unlockKeyfileBytes: state.protectKf ? state.protectKf.bytes : null,
       stripMetadata: $('optStripMeta').checked,
       sanitizeActive: $('optSanitize').checked,
       addBookmarks: $('optBookmarks').checked,
@@ -1694,7 +1732,7 @@
         opts
       });
       let outName = state.queue.length === 1
-        ? stripExt(state.queue[0].name) + '.pdf'
+        ? sanitizeDownloadName(stripExt(state.queue[0].name), 'document') + '.pdf'
         : 'combined.pdf';
       triggerDownload(new Uint8Array(res.bytes), outName);
       const parts = [res.info.total_pages + ' pages', formatBytes(res.info.out_len)];
@@ -1786,6 +1824,10 @@
   bindDropzone($('dropInspect'), $('fileInputInspect'), async (files) => {
     const file = files[0];
     if (!file) return;
+    if (file.size > MAX_FILE_BYTES) {
+      setStatus($('inspectStatus'), 'err', 'That file is too large (max 256 MB).');
+      return;
+    }
     if (state.inspectFile) zeroU8(state.inspectFile.bytes);
     const bytes = new Uint8Array(await file.arrayBuffer());
     state.inspectFile = { file, name: file.name, size: bytes.length, bytes };
@@ -1800,6 +1842,11 @@
     if (!state.inspectFile) return;
     const pw = $('inspectPw').value || '';
     const f = state.inspectFile.file;
+    if (state.inspectKf) {
+      if (state.protectKf) zeroU8(state.protectKf.bytes);
+      state.protectKf = { name: state.inspectKf.name, bytes: state.inspectKf.bytes.slice() };
+      syncKeyfileUi('protect');
+    }
     $('inspectPw').value = '';
     switchTab('protect');
     await addFilesToQueue([f], pw);
@@ -1817,6 +1864,10 @@
   bindDropzone($('dropDecrypt'), $('fileInputDecrypt'), async (files) => {
     const file = files[0];
     if (!file) return;
+    if (file.size > MAX_FILE_BYTES) {
+      setStatus($('decryptStatus'), 'err', 'That file is too large (max 256 MB).');
+      return;
+    }
     if (state.decryptFile) zeroU8(state.decryptFile.bytes);
     const bytes = new Uint8Array(await file.arrayBuffer());
     state.decryptFile = { name: file.name, size: bytes.length, bytes };
@@ -1843,7 +1894,7 @@
         password: pw,
         keyfileBytes: kf ? kf.bytes : null
       });
-      const outName = stripExt(state.decryptFile.name) + '_unlocked.pdf';
+      const outName = sanitizeDownloadName(stripExt(state.decryptFile.name), 'document') + '_unlocked.pdf';
       triggerDownload(new Uint8Array(res.bytes), outName);
       setStatus($('decryptStatus'), 'ok',
         'Done! Saved ' + outName + ' — a copy with no password.' +

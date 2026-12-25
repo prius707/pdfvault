@@ -3,6 +3,16 @@
 What changed, newest first. Dates are when it went live on https://pdf.prius.observer.
 How to install or rebuild: see [INSTALL.md](INSTALL.md).
 
+## Unreleased
+
+### Fixed (security review)
+- Combining or re-protecting a PDF / `.pdfvault` that used a key file now unlocks it with the password **and** the key file.
+- Sign & Edit can open those 2-step files and keeps the key file when saving.
+- `.pdfvault` files with huge Argon2 settings are rejected immediately, so a crafted file cannot freeze the tab.
+- Download and zip names cannot contain folders or `..`.
+- Very large PDFs, key files, page counts and edit lists are refused instead of exhausting memory.
+- The local server decodes URL paths before the allow-list check.
+
 ## v1.0.0 — 2026-12-16
 
 First tagged release. The offline `PDFVault.html` and `SHA256SUMS` are attached on the

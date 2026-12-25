@@ -223,6 +223,14 @@
               <input type="password" id="signUnlockPw" class="mono" autocomplete="current-password" spellcheck="false" placeholder="Password">
               <button type="submit" class="btn btn-primary" id="btnSignUnlock">Open</button>
             </div>
+            <div class="keyfile-bar">
+              <div class="keyfile-info" id="signKfInfo"><strong>Key file</strong> (optional): add it if the file was protected with one</div>
+              <input type="file" id="signKfInput" class="hidden">
+              <div class="toolbar">
+                <button type="button" class="btn btn-sm" id="btnSignKfPick">Choose file…</button>
+                <button type="button" class="btn btn-sm btn-danger hidden" id="btnSignKfClear">Remove</button>
+              </div>
+            </div>
           </form>
 
           <div id="signWorkspace" class="hidden mt-12">
@@ -487,8 +495,8 @@
     <div class="integrity-box hidden" id="integrityBox"></div>
   </footer>
 
-  <script src="./engine.js" integrity="sha384-JBh3fNriiX85TlSw5aVstsz8gaMYwYRwRH7haR9zPyvzePOKpe7VWD4G8jvkOdwN"></script>
-  <script src="./app.js" integrity="sha384-sYsUXhm/7sfKOTEZorsKk3J2m6L8+Y6pL1+FZYDnz6icKrN2ZWgUl2ZSPrhO6LV9"></script>
-  <script src="./sign.js" integrity="sha384-yhjRm4ZfAMYdB7TxgZRc84VpEplsKXjINw/r1v8IX860L9N8QRvnujTwLvzoX0T3"></script>
+  <script src="./engine.js" integrity="sha384-q5zXKLlY9BAqDLz+/gEfJGqChDW519qZnsDgxBkE5xwcuAmhlTEYziqBcTE67/RE"></script>
+  <script src="./app.js" integrity="sha384-fDtOwWIyR+nFzNm8Diq9T2uJkyz4cBv2SgYEjClG61ZJkghmqnN/iY4eeABAB53t"></script>
+  <script src="./sign.js" integrity="sha384-b3TEHCLw64M6hgXAry7CB6qMNL3V8bkae7/otWPNLrK0UQsofpk1WfBNjmsF7WVU"></script>
 </body>
 </html>

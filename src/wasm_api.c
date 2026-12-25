@@ -1,3 +1,4 @@
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -19,12 +20,19 @@ static char g_json[65536];
 static uint8_t *g_out_buf = NULL;
 static size_t g_out_len = 0;
 
+#define PV_WASM_MAX_INPUT_BYTES (256u * 1024u * 1024u)
+#define PV_WASM_MAX_KEYFILE_BYTES (1024u * 1024u)
+#define PV_WASM_MAX_INPUTS 500u
+#define PV_WASM_MAX_EDITS 10000u
+#define PV_WASM_MAX_INK_PAIRS 2000000u
+
 typedef struct {
     uint8_t *data;
     size_t len;
     char *name;
     char *pages;
     char *password;
+    char *password_alt;
 } wasm_input_item;
 
 static wasm_input_item *g_inputs = NULL;
@@ -273,6 +281,14 @@ int pv_wasm_inspect_ex(const uint8_t *data, size_t len, const char *test_pw,
         set_wasm_err("Empty input file.");
         return 0;
     }
+    if (len > PV_WASM_MAX_INPUT_BYTES) {
+        set_wasm_err("PDF is too large.");
+        return 0;
+    }
+    if (kf_len > PV_WASM_MAX_KEYFILE_BYTES) {
+        set_wasm_err("Invalid keyfile length.");
+        return 0;
+    }
 
     char derived[96] = {0};
     const char *eff_pw = test_pw;
@@ -350,6 +366,14 @@ int pv_wasm_decrypt_ex(const uint8_t *data, size_t len, const char *pw,
         set_wasm_err("Empty input file.");
         return 0;
     }
+    if (len > PV_WASM_MAX_INPUT_BYTES) {
+        set_wasm_err("PDF is too large.");
+        return 0;
+    }
+    if (kf_len > PV_WASM_MAX_KEYFILE_BYTES) {
+        set_wasm_err("Invalid keyfile length.");
+        return 0;
+    }
 
     char derived[96] = {0};
     const char *eff_pw = derive_effective_pw(pw, kf, kf_len, derived, NULL);
@@ -405,6 +429,10 @@ void pv_wasm_inputs_reset(void) {
             pv_secure_zero(g_inputs[i].password, strlen(g_inputs[i].password));
             free(g_inputs[i].password);
         }
+        if (g_inputs[i].password_alt) {
+            pv_secure_zero(g_inputs[i].password_alt, strlen(g_inputs[i].password_alt));
+            free(g_inputs[i].password_alt);
+        }
         free(g_inputs[i].name);
         free(g_inputs[i].pages);
     }
@@ -414,12 +442,50 @@ void pv_wasm_inputs_reset(void) {
     g_input_cap = 0;
 }
 
-PV_EXPORT("pv_inputs_add")
-int pv_wasm_inputs_add(const uint8_t *data, size_t len,
-                       const char *name, const char *pages, const char *unlock_pw) {
+static bool vault_unlock_with_optional_kf(const uint8_t *data, size_t len,
+                                          const char *unlock_pw,
+                                          const uint8_t *kf, size_t kf_len,
+                                          uint8_t **copy, size_t *copy_len) {
+    char derived[96] = {0};
+    bool ok = false;
+    if (unlock_pw && unlock_pw[0]) {
+        ok = pv_vault_decrypt(data, len, unlock_pw, copy, copy_len, g_err, sizeof(g_err));
+    }
+    if (!ok && kf && kf_len > 0) {
+        const char *eff = derive_effective_pw(unlock_pw, kf, kf_len, derived, NULL);
+        if (!eff) {
+            set_wasm_err("Failed to hash keyfile.");
+            pv_secure_zero(derived, sizeof(derived));
+            return false;
+        }
+        ok = pv_vault_decrypt(data, len, eff, copy, copy_len, g_err, sizeof(g_err));
+    }
+    pv_secure_zero(derived, sizeof(derived));
+    if (!ok && (!unlock_pw || !unlock_pw[0]) && (!kf || kf_len == 0)) {
+        set_wasm_err("Source .pdfvault file requires its unlock password.");
+    }
+    return ok;
+}
+
+PV_EXPORT("pv_inputs_add_ex")
+int pv_wasm_inputs_add_ex(const uint8_t *data, size_t len,
+                          const char *name, const char *pages, const char *unlock_pw,
+                          const uint8_t *kf, size_t kf_len) {
     g_err[0] = '\0';
     if (!data || len == 0) {
         set_wasm_err("Cannot add empty PDF input.");
+        return 0;
+    }
+    if (len > PV_WASM_MAX_INPUT_BYTES) {
+        set_wasm_err("PDF is too large.");
+        return 0;
+    }
+    if (kf_len > PV_WASM_MAX_KEYFILE_BYTES) {
+        set_wasm_err("Invalid keyfile length.");
+        return 0;
+    }
+    if (g_input_count >= PV_WASM_MAX_INPUTS) {
+        set_wasm_err("Too many PDF files.");
         return 0;
     }
     if (g_input_count == g_input_cap) {
@@ -435,14 +501,11 @@ int pv_wasm_inputs_add(const uint8_t *data, size_t len,
 
     uint8_t *copy = NULL;
     size_t copy_len = 0;
+    char derived[96] = {0};
 
-    /* If source input is a .pdfvault container, transparently unlock it with unlock_pw! */
+    /* If source input is a .pdfvault container, unlock with the password and/or keyfile. */
     if (pv_is_vault_file(data, len)) {
-        if (!unlock_pw || !unlock_pw[0]) {
-            set_wasm_err("Source .pdfvault file requires its unlock password.");
-            return 0;
-        }
-        if (!pv_vault_decrypt(data, len, unlock_pw, &copy, &copy_len, g_err, sizeof(g_err))) {
+        if (!vault_unlock_with_optional_kf(data, len, unlock_pw, kf, kf_len, &copy, &copy_len)) {
             return 0;
         }
     } else {
@@ -462,7 +525,18 @@ int pv_wasm_inputs_add(const uint8_t *data, size_t len,
     it->name = dup_str_safe(name ? name : "document.pdf");
     it->pages = dup_str_safe(pages ? pages : "");
     it->password = (unlock_pw && unlock_pw[0]) ? dup_str_safe(unlock_pw) : NULL;
+    if (kf && kf_len > 0) {
+        const char *eff = derive_effective_pw(unlock_pw, kf, kf_len, derived, NULL);
+        if (eff) it->password_alt = dup_str_safe(eff);
+        pv_secure_zero(derived, sizeof(derived));
+    }
     return 1;
+}
+
+PV_EXPORT("pv_inputs_add")
+int pv_wasm_inputs_add(const uint8_t *data, size_t len,
+                       const char *name, const char *pages, const char *unlock_pw) {
+    return pv_wasm_inputs_add_ex(data, len, name, pages, unlock_pw, NULL, 0);
 }
 
 /*
@@ -520,6 +594,7 @@ int pv_wasm_combine_encrypt_ex(const char *user_pw, const char *owner_pw,
         ins[i].name = g_inputs[i].name;
         ins[i].pages = g_inputs[i].pages;
         ins[i].password = g_inputs[i].password;
+        ins[i].password_alt = g_inputs[i].password_alt;
     }
 
     /* With a keyfile, the owner password must ALSO require the keyfile: in AES-256 R=6 the
@@ -667,6 +742,10 @@ void pv_wasm_edits_reset(void) {
 }
 
 static wasm_edit_item *alloc_edit_slot(void) {
+    if (g_edit_count >= PV_WASM_MAX_EDITS) {
+        set_wasm_err("Too many edits.");
+        return NULL;
+    }
     if (g_edit_count == g_edit_cap) {
         size_t ncap = g_edit_cap ? g_edit_cap * 2 : 16;
         wasm_edit_item *arr = (wasm_edit_item *)realloc(g_edits, ncap * sizeof(*arr));
@@ -711,6 +790,10 @@ int pv_wasm_edits_add_ink(int page_idx, double x, double y, double w, double h,
                           const float *pts_xy, size_t pair_count) {
     g_err[0] = '\0';
     if (!pts_xy || pair_count == 0) return 1;
+    if (pair_count > PV_WASM_MAX_INK_PAIRS) {
+        set_wasm_err("Too many signature points.");
+        return 0;
+    }
     wasm_edit_item *it = alloc_edit_slot();
     if (!it) return 0;
     size_t bytes = pair_count * 2 * sizeof(float);
@@ -734,9 +817,21 @@ int pv_wasm_edits_add_image(int page_idx, double x, double y, double w, double h
                             const uint8_t *alpha_data, size_t alpha_len,
                             int flate_compressed) {
     g_err[0] = '\0';
-    if (!rgb_data || rgb_len == 0 || img_w <= 0 || img_h <= 0) {
+    if (!rgb_data || rgb_len == 0 || img_w <= 0 || img_h <= 0 || img_w > 20000 || img_h > 20000) {
         set_wasm_err("Invalid signature image buffer.");
         return 0;
+    }
+    if (!flate_compressed) {
+        if ((size_t)img_w > (SIZE_MAX / (size_t)img_h) ||
+            (size_t)img_w * (size_t)img_h > (SIZE_MAX / 3u) ||
+            rgb_len != (size_t)img_w * (size_t)img_h * 3u) {
+            set_wasm_err("Invalid signature image buffer.");
+            return 0;
+        }
+        if (alpha_data && alpha_len > 0 && alpha_len != (size_t)img_w * (size_t)img_h) {
+            set_wasm_err("Invalid signature image buffer.");
+            return 0;
+        }
     }
     wasm_edit_item *it = alloc_edit_slot();
     if (!it) return 0;
@@ -816,28 +911,50 @@ int pv_wasm_edits_add_shape(int page_idx, int kind,
     return 1;
 }
 
-PV_EXPORT("pv_page_boxes")
-int pv_wasm_page_boxes(const uint8_t *data, size_t len, const char *unlock_pw) {
+PV_EXPORT("pv_page_boxes_ex")
+int pv_wasm_page_boxes_ex(const uint8_t *data, size_t len, const char *unlock_pw,
+                          const uint8_t *kf, size_t kf_len) {
     g_err[0] = '\0';
     if (!data || len == 0) { set_wasm_err("Empty input file."); return 0; }
+    if (len > PV_WASM_MAX_INPUT_BYTES) { set_wasm_err("PDF is too large."); return 0; }
+    if (kf_len > PV_WASM_MAX_KEYFILE_BYTES) { set_wasm_err("Invalid keyfile length."); return 0; }
 
     const uint8_t *pdf_data = data;
     size_t pdf_len = len;
     uint8_t *unvault = NULL;
-    if (pv_is_vault_file(data, len)) {
-        if (!unlock_pw || !unlock_pw[0]) {
-            set_wasm_err("Vault file requires its password.");
-            return 0;
+    char derived[96] = {0};
+    const char *eff_pw = unlock_pw;
+    if ((unlock_pw && unlock_pw[0]) || (kf && kf_len > 0)) {
+        /* Keep the typed password as the first try; derived is used for vault unlock
+           and as a fallback inside pv_get_page_boxes via a second call if needed. */
+        if (kf && kf_len > 0) {
+            eff_pw = derive_effective_pw(unlock_pw, kf, kf_len, derived, NULL);
+            if (!eff_pw) {
+                set_wasm_err("Failed to hash keyfile.");
+                return 0;
+            }
         }
-        if (!pv_vault_decrypt(data, len, unlock_pw, &unvault, &pdf_len, g_err, sizeof(g_err))) {
+    }
+    if (pv_is_vault_file(data, len)) {
+        if (!vault_unlock_with_optional_kf(data, len, unlock_pw, kf, kf_len, &unvault, &pdf_len)) {
+            pv_secure_zero(derived, sizeof(derived));
             return 0;
         }
         pdf_data = unvault;
+        /* Inner PDF from a vault is plaintext. */
+        unlock_pw = NULL;
+        eff_pw = NULL;
     }
 
     pv_page_box *boxes = NULL;
     size_t count = 0;
     bool ok = pv_get_page_boxes(pdf_data, pdf_len, unlock_pw, &boxes, &count, g_err, sizeof(g_err));
+    if (!ok && eff_pw && unlock_pw && strcmp(eff_pw, unlock_pw) != 0) {
+        ok = pv_get_page_boxes(pdf_data, pdf_len, eff_pw, &boxes, &count, g_err, sizeof(g_err));
+    } else if (!ok && eff_pw && (!unlock_pw || !unlock_pw[0])) {
+        ok = pv_get_page_boxes(pdf_data, pdf_len, eff_pw, &boxes, &count, g_err, sizeof(g_err));
+    }
+    pv_secure_zero(derived, sizeof(derived));
     if (unvault) { pv_secure_zero(unvault, pdf_len); free(unvault); }
     if (!ok) return 0;
 
@@ -856,8 +973,14 @@ int pv_wasm_page_boxes(const uint8_t *data, size_t len, const char *unlock_pw) {
     return 1;
 }
 
-PV_EXPORT("pv_apply_edits")
-int pv_wasm_apply_edits(const uint8_t *data, size_t len, const char *unlock_pw) {
+PV_EXPORT("pv_page_boxes")
+int pv_wasm_page_boxes(const uint8_t *data, size_t len, const char *unlock_pw) {
+    return pv_wasm_page_boxes_ex(data, len, unlock_pw, NULL, 0);
+}
+
+PV_EXPORT("pv_apply_edits_ex")
+int pv_wasm_apply_edits_ex(const uint8_t *data, size_t len, const char *unlock_pw,
+                           const uint8_t *kf, size_t kf_len) {
     g_err[0] = '\0';
     pv_wasm_out_clear();
 
@@ -866,21 +989,38 @@ int pv_wasm_apply_edits(const uint8_t *data, size_t len, const char *unlock_pw) 
         set_wasm_err("Empty input file.");
         return 0;
     }
+    if (len > PV_WASM_MAX_INPUT_BYTES) {
+        pv_wasm_edits_reset();
+        set_wasm_err("PDF is too large.");
+        return 0;
+    }
+    if (kf_len > PV_WASM_MAX_KEYFILE_BYTES) {
+        pv_wasm_edits_reset();
+        set_wasm_err("Invalid keyfile length.");
+        return 0;
+    }
 
     const uint8_t *pdf_data = data;
     size_t pdf_len = len;
     uint8_t *unvault = NULL;
+    char derived[96] = {0};
+    const char *stamp_pw = unlock_pw;
     if (pv_is_vault_file(data, len)) {
-        if (!unlock_pw || !unlock_pw[0]) {
-            pv_wasm_edits_reset();
-            set_wasm_err("Vault file requires its password.");
-            return 0;
-        }
-        if (!pv_vault_decrypt(data, len, unlock_pw, &unvault, &pdf_len, g_err, sizeof(g_err))) {
+        if (!vault_unlock_with_optional_kf(data, len, unlock_pw, kf, kf_len, &unvault, &pdf_len)) {
             pv_wasm_edits_reset();
             return 0;
         }
         pdf_data = unvault;
+        stamp_pw = NULL;
+    } else if (kf && kf_len > 0) {
+        const char *eff = derive_effective_pw(unlock_pw, kf, kf_len, derived, NULL);
+        if (!eff) {
+            pv_wasm_edits_reset();
+            set_wasm_err("Failed to hash keyfile.");
+            return 0;
+        }
+        stamp_pw = unlock_pw; /* first try typed password; derived fallback below */
+        (void)eff;
     }
 
     pv_pdf_edit *arr = NULL;
@@ -889,6 +1029,7 @@ int pv_wasm_apply_edits(const uint8_t *data, size_t len, const char *unlock_pw) 
         arr = (pv_pdf_edit *)calloc(n, sizeof(pv_pdf_edit));
         if (!arr) {
             if (unvault) { pv_secure_zero(unvault, pdf_len); free(unvault); }
+            pv_secure_zero(derived, sizeof(derived));
             pv_wasm_edits_reset();
             set_wasm_err("Out of memory.");
             return 0;
@@ -899,10 +1040,15 @@ int pv_wasm_apply_edits(const uint8_t *data, size_t len, const char *unlock_pw) 
     uint8_t *out_bytes = NULL;
     size_t out_len = 0;
     int total_pages = 0;
-    bool ok = pv_stamp_pdf(pdf_data, pdf_len, unlock_pw, arr, n,
+    bool ok = pv_stamp_pdf(pdf_data, pdf_len, stamp_pw, arr, n,
                            &out_bytes, &out_len, &total_pages, g_err, sizeof(g_err));
+    if (!ok && kf && kf_len > 0 && derived[0]) {
+        ok = pv_stamp_pdf(pdf_data, pdf_len, derived, arr, n,
+                          &out_bytes, &out_len, &total_pages, g_err, sizeof(g_err));
+    }
 
     free(arr);
+    pv_secure_zero(derived, sizeof(derived));
     if (unvault) { pv_secure_zero(unvault, pdf_len); free(unvault); }
     pv_wasm_edits_reset();
 
@@ -921,4 +1067,9 @@ int pv_wasm_apply_edits(const uint8_t *data, size_t len, const char *unlock_pw) 
     jb_raw(&j, ",\"out_len\":"); jb_int(&j, (long long)out_len);
     jb_raw(&j, "}");
     return 1;
+}
+
+PV_EXPORT("pv_apply_edits")
+int pv_wasm_apply_edits(const uint8_t *data, size_t len, const char *unlock_pw) {
+    return pv_wasm_apply_edits_ex(data, len, unlock_pw, NULL, 0);
 }

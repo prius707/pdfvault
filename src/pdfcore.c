@@ -349,12 +349,17 @@ static void parsed_pdf_free(parsed_pdf *d) {
     arena_free(&d->arena);
 }
 
+#define PV_MAX_OBJ_NUM 1000000
+#define PV_MAX_PDF_BYTES (256u * 1024u * 1024u)
+#define PV_MAX_CONTAINER_ITEMS 200000
+#define PV_MAX_PAGES 100000
+
 static bool xref_ensure(parsed_pdf *d, int obj_num) {
-    if (obj_num < 0 || obj_num > 4000000) return false;
+    if (obj_num < 0 || obj_num > PV_MAX_OBJ_NUM) return false;
     if ((size_t)obj_num < d->xref_cap) return true;
     size_t ncap = d->xref_cap ? d->xref_cap * 2 : 256;
     while (ncap <= (size_t)obj_num) ncap *= 2;
-    if (ncap > 4000001) ncap = 4000001;
+    if (ncap > (size_t)PV_MAX_OBJ_NUM + 1u) ncap = (size_t)PV_MAX_OBJ_NUM + 1u;
 
     xref_entry *nx = (xref_entry *)realloc(d->xref, ncap * sizeof(xref_entry));
     uint8_t *np = (uint8_t *)realloc(d->xref_present, ncap);
@@ -522,6 +527,7 @@ static pdf_obj *p_parse_array(parser *p, int depth) {
         p_skip(p);
         if (p->pos >= p->len) return NULL;
         if (p->data[p->pos] == ']') { p->pos++; return arr; }
+        if (arr->v.arr.len >= PV_MAX_CONTAINER_ITEMS) return NULL;
         pdf_obj *item = p_parse_obj(p, depth + 1);
         if (!item) return NULL;
         if (!arr_push(p->arena, arr, item)) return NULL;
@@ -539,6 +545,7 @@ static pdf_obj *p_parse_dict(parser *p, int depth) {
             return d;
         }
         if (p->pos >= p->len) return NULL;
+        if (d->v.dict.len >= PV_MAX_CONTAINER_ITEMS) return NULL;
         pdf_obj *k = p_parse_obj(p, depth + 1);
         if (!k || k->type != OBJ_NAME) return NULL;
         pdf_obj *v = p_parse_obj(p, depth + 1);
@@ -901,7 +908,7 @@ static bool load_xref_at(parsed_pdf *d, int64_t offset, int depth) {
             if (p_word(&p, w2, sizeof(w2)) == 0) return false;
             int64_t first = 0, cnt = 0;
             if (!parse_strict_int(w1, &first) || !parse_strict_int(w2, &cnt) || cnt < 0 || cnt > 2000000 ||
-                first < 0 || first > 4000000)
+                first < 0 || first > PV_MAX_OBJ_NUM)
                 return false;
             for (int64_t i = 0; i < cnt; i++) {
                 char ow[32], gw[16], fw[8];
@@ -961,7 +968,7 @@ static bool load_xref_at(parsed_pdf *d, int64_t offset, int depth) {
     if (idx_arr && idx_arr->type == OBJ_ARRAY && idx_arr->v.arr.len >= 2) {
         for (size_t i = 0; i + 1 < idx_arr->v.arr.len; i += 2) {
             if (!obj_is_nonneg_int(idx_arr->v.arr.items[i]) || !obj_is_nonneg_int(idx_arr->v.arr.items[i + 1]) ||
-                idx_arr->v.arr.items[i]->v.i > 4000000 || idx_arr->v.arr.items[i + 1]->v.i > 4000000) {
+                idx_arr->v.arr.items[i]->v.i > PV_MAX_OBJ_NUM || idx_arr->v.arr.items[i + 1]->v.i > PV_MAX_OBJ_NUM) {
                 break;
             }
             int first = (int)idx_arr->v.arr.items[i]->v.i;
@@ -1002,7 +1009,7 @@ static void repair_xref_scan(parsed_pdf *d) {
 
         size_t i = pos;
         int64_t num = 0;
-        while (i < d->len && isdigit(d->data[i]) && num < 4000000) {
+        while (i < d->len && isdigit(d->data[i]) && num < PV_MAX_OBJ_NUM) {
             num = num * 10 + (d->data[i++] - '0');
         }
         if (i >= d->len || d->data[i] != ' ') continue;
@@ -1177,6 +1184,7 @@ static bool parse_pdf_doc(const uint8_t *data, size_t len, parsed_pdf *d, char *
     memset(d, 0, sizeof(*d));
     arena_init(&d->arena);
     if (!data || len < 16) { set_err(err_buf, err_cap, "File is too small to be a valid PDF."); return false; }
+    if (len > PV_MAX_PDF_BYTES) { set_err(err_buf, err_cap, "PDF is too large."); return false; }
 
     size_t head_scan = len < 1024 ? len : 1024;
     const uint8_t *hdr = find_bytes(data, head_scan, "%PDF-");
@@ -1537,6 +1545,7 @@ static bool collect_pages(parsed_pdf *doc, int node_num,
             out->items = np;
             out->cap = ncap;
         }
+        if (out->len >= PV_MAX_PAGES) return false;
         out->items[out->len++] = (page_node){ node_num, o, mb, cb, res, rot };
     }
     return true;
@@ -2582,12 +2591,17 @@ bool pv_combine_and_encrypt(const pv_pdf_input *inputs, size_t count,
         }
 
         if (dict_get(doc.trailer, "Encrypt")) {
-            if (!in->password || !in->password[0]) {
+            const char *pw = (in->password && in->password[0]) ? in->password : NULL;
+            const char *alt = (in->password_alt && in->password_alt[0]) ? in->password_alt : NULL;
+            if (!pw && !alt) {
                 snprintf(err_buf, err_cap, "\"%s\" is password-protected. Provide its unlock password.", label);
                 parsed_pdf_free(&doc); free(bms); wdoc_free(&wdoc);
                 return false;
             }
-            if (!setup_doc_decryption(&doc, in->password, NULL, local_err, sizeof(local_err))) {
+            bool unlocked = false;
+            if (pw) unlocked = setup_doc_decryption(&doc, pw, NULL, local_err, sizeof(local_err));
+            if (!unlocked && alt) unlocked = setup_doc_decryption(&doc, alt, NULL, local_err, sizeof(local_err));
+            if (!unlocked) {
                 snprintf(err_buf, err_cap, "Failed to unlock \"%s\": %s", label, local_err);
                 parsed_pdf_free(&doc); free(bms); wdoc_free(&wdoc);
                 return false;

@@ -79,19 +79,22 @@ self.onmessage = async function (ev) {
       }));
       const opts = Object.assign({}, msg.opts || {});
       if (opts.keyfileBytes) opts.keyfileBytes = new Uint8Array(opts.keyfileBytes);
+      if (opts.unlockKeyfileBytes) opts.unlockKeyfileBytes = new Uint8Array(opts.unlockKeyfileBytes);
       const res = engine.combineAndEncrypt(inputs, opts);
       reply({ id, ok: true, result: { info: res.info, bytes: res.bytes.buffer } }, [res.bytes.buffer]);
       return;
     }
 
     if (msg.cmd === 'pageBoxes') {
-      const boxes = engine.pageBoxes(new Uint8Array(msg.bytes), msg.unlockPassword || '');
+      const kf = msg.keyfileBytes ? new Uint8Array(msg.keyfileBytes) : null;
+      const boxes = engine.pageBoxes(new Uint8Array(msg.bytes), msg.unlockPassword || '', kf);
       reply({ id, ok: true, result: boxes });
       return;
     }
 
     if (msg.cmd === 'applyEdits') {
-      const res = engine.applyEdits(new Uint8Array(msg.bytes), msg.unlockPassword || '', msg.edits || []);
+      const kf = msg.keyfileBytes ? new Uint8Array(msg.keyfileBytes) : null;
+      const res = engine.applyEdits(new Uint8Array(msg.bytes), msg.unlockPassword || '', msg.edits || [], kf);
       reply({ id, ok: true, result: { info: res.info, bytes: res.bytes.buffer } }, [res.bytes.buffer]);
       return;
     }
