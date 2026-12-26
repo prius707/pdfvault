@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
 
-  const EXPECTED_WASM_SHA256 = '0df8ae9cf729b93fa7e8c0706afdfd2ec32887cb795f0afebafe41ba8fe4987a';
+  const EXPECTED_WASM_SHA256 = 'baf2b1b905f8f577034bdb7e9f5b6ea84f6bbbc0dbb9f71ae06d306680bb8350';
   const te = new TextEncoder();
   const td = new TextDecoder('utf-8');
 
@@ -478,5 +478,5 @@
     throw new Error('Unknown command: ' + cmd);
   }
 
-  root.PDFVaultEngine = Object.freeze({ createEngine, dispatchCommand });
+  root.PDFVaultEngine = Object.freeze({ createEngine, dispatchCommand, EXPECTED_WASM_SHA256 });
 })(typeof self !== 'undefined' ? self : globalThis);
