@@ -602,12 +602,24 @@
 
   /* ---------- WASM RPC (Worker with direct fallback + SHA-256 verification) ---------- */
 
+  function rejectAllPending(err) {
+    const pending = Array.from(state.pending.values());
+    state.pending.clear();
+    for (const p of pending) p.reject(err);
+  }
+
   function rawRpc(cmd, payload) {
     if (state.worker) {
       return new Promise((resolve, reject) => {
         const id = state.nextRpcId++;
         state.pending.set(id, { resolve, reject });
-        state.worker.postMessage(Object.assign({ id, cmd }, payload || {}));
+        try {
+          state.worker.postMessage(Object.assign({ id, cmd }, payload || {}));
+        } catch (err) {
+          /* A pending entry that can never settle would block every later respawn in rpc() */
+          state.pending.delete(id);
+          reject(err);
+        }
       });
     }
     if (state.directEngine) {
@@ -687,6 +699,10 @@
     state.readyPromise = new Promise((resolve) => { markReady = resolve; });
     try {
       await initEngineInner();
+    } catch (err) {
+      /* Otherwise a failed restart leaves no engine and rpc() never tries again */
+      state.needsRespawn = true;
+      throw err;
     } finally {
       state.readyPromise = null;
       markReady();
@@ -719,8 +735,7 @@
       state.worker = null;
     }
     state.directEngine = null;
-    for (const [, p] of state.pending) p.reject(new Error('Engine restarted — please retry.'));
-    state.pending.clear();
+    rejectAllPending(new Error('Engine restarted — please retry.'));
     state.ready = false;
 
     let presets = null;
@@ -745,7 +760,15 @@
 
       if (worker) {
         worker.onmessage = (ev) => {
+          if (state.worker !== worker) return;
           const msg = ev.data || {};
+          if (msg.messageError) {
+            /* The worker could not deserialize a request (e.g. a WebAssembly.Module it may not receive) */
+            const err = new Error('Worker could not receive the request.');
+            err.name = 'DataCloneError';
+            rejectAllPending(err);
+            return;
+          }
           if (msg.fatal || (msg.mem && msg.mem > RESPAWN_AFTER_BYTES)) state.needsRespawn = true;
           const p = state.pending.get(msg.id);
           if (!p) return;
@@ -754,8 +777,9 @@
           else p.reject(new Error(msg.error || 'Worker error'));
         };
         worker.onerror = () => {
-          for (const [, p] of state.pending) p.reject(new Error('Worker failed to load'));
-          state.pending.clear();
+          if (state.worker !== worker) return;
+          state.needsRespawn = true;
+          rejectAllPending(new Error('Worker failed to load'));
         };
         state.worker = worker;
         let initRes;
@@ -778,7 +802,7 @@
         try { state.worker.terminate(); } catch (__) {}
         state.worker = null;
       }
-      state.pending.clear();
+      rejectAllPending(err);
     }
 
     if (!presets) {

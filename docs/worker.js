@@ -14,6 +14,12 @@ function reply(msg, transfer) {
   self.postMessage(msg, transfer || []);
 }
 
+/* A request that fails to deserialize never reaches onmessage, so its id is unknown:
+   tell the app so it can fail the waiting call instead of hanging. */
+self.onmessageerror = function () {
+  self.postMessage({ messageError: true });
+};
+
 self.onmessage = async function (ev) {
   const msg = ev.data || {};
   const id = msg.id;
