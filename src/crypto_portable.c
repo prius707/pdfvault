@@ -34,21 +34,17 @@ bool pv_random_bytes(uint8_t *out, size_t len) {
 
 void pv_secure_zero(void *ptr, size_t len) {
     if (!ptr || len == 0) return;
-    volatile uint8_t *p = (volatile uint8_t *)ptr;
-    while (len > 0 && ((uintptr_t)p & 7u) != 0) {
-        *p++ = 0;
-        len--;
-    }
-    volatile uint64_t *p64 = (volatile uint64_t *)p;
+    /* volatile unsigned char stores are well-defined for any object representation
+       and cannot be optimized away. Casting to uint64_t* is undefined if the
+       pointer is unaligned or the object's effective type is not uint64_t. */
+    volatile unsigned char *p = (volatile unsigned char *)ptr;
     while (len >= 8) {
-        *p64++ = 0;
+        p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 0;
+        p[4] = 0; p[5] = 0; p[6] = 0; p[7] = 0;
+        p += 8;
         len -= 8;
     }
-    p = (volatile uint8_t *)p64;
-    while (len > 0) {
-        *p++ = 0;
-        len--;
-    }
+    while (len--) *p++ = 0;
 }
 
 size_t pv_prepare_password_utf8(const char *pw, uint8_t out[128]) {
