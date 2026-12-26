@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -113,6 +114,15 @@ static void jb_int(jbuf *j, long long v) {
 
 static void jb_bool(jbuf *j, bool v) {
     jb_raw(j, v ? "true" : "false");
+}
+
+/* JSON has no inf/nan; "%.2f" of -DBL_MAX is 313 chars + NUL. */
+static void jb_fixed2(jbuf *j, double v) {
+    char tmp[320];
+    if (!isfinite(v)) { jb_raw(j, "null"); return; }
+    int n = snprintf(tmp, sizeof(tmp), "%.2f", v);
+    if (n < 0 || (size_t)n >= sizeof(tmp)) { j->oom = true; return; }
+    jb_raw(j, tmp);
 }
 
 PV_EXPORT("pv_alloc")
@@ -862,11 +872,11 @@ int pv_wasm_page_boxes(const uint8_t *data, size_t len, const char *unlock_pw) {
     jb_init(&j);
     jb_raw(&j, "[");
     for (size_t i = 0; i < count; i++) {
-        char tmp[96];
         if (i > 0) jb_raw(&j, ",");
-        snprintf(tmp, sizeof(tmp), "{\"w\":%.2f,\"h\":%.2f,\"rot\":%d}",
-                 boxes[i].width, boxes[i].height, boxes[i].rotate);
-        jb_raw(&j, tmp);
+        jb_raw(&j, "{\"w\":"); jb_fixed2(&j, boxes[i].width);
+        jb_raw(&j, ",\"h\":"); jb_fixed2(&j, boxes[i].height);
+        jb_raw(&j, ",\"rot\":"); jb_int(&j, boxes[i].rotate);
+        jb_raw(&j, "}");
     }
     jb_raw(&j, "]");
     free(boxes);
