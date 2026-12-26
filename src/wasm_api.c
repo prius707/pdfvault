@@ -342,7 +342,8 @@ int pv_wasm_decrypt_ex(const uint8_t *data, size_t len, const char *pw,
     size_t plain_len = 0;
     const char *role = NULL;
     bool ok = false;
-    if (pv_is_vault_file(data, len)) {
+    bool was_vault = pv_is_vault_file(data, len);
+    if (was_vault) {
         role = "Argon2id + AES-256-GCM";
         ok = pv_vault_decrypt(data, len, eff_pw, &plain, &plain_len, g_err, sizeof(g_err));
     } else {
@@ -360,7 +361,8 @@ int pv_wasm_decrypt_ex(const uint8_t *data, size_t len, const char *pw,
 
     jbuf j;
     jb_init(&j, g_json, sizeof(g_json));
-    jb_raw(&j, "{\"role\":"); jb_str(&j, role ? role : "valid");
+    jb_raw(&j, "{\"was_vault\":"); jb_bool(&j, was_vault);
+    jb_raw(&j, ",\"role\":"); jb_str(&j, role ? role : "valid");
     jb_raw(&j, ",\"out_len\":"); jb_int(&j, (long long)plain_len);
     jb_raw(&j, "}");
     return 1;

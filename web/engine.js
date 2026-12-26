@@ -478,5 +478,5 @@
     throw new Error('Unknown command: ' + cmd);
   }
 
-  root.PDFVaultEngine = Object.freeze({ createEngine, dispatchCommand });
+  root.PDFVaultEngine = Object.freeze({ createEngine, dispatchCommand, EXPECTED_WASM_SHA256 });
 })(typeof self !== 'undefined' ? self : globalThis);
