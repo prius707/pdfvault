@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,7 +16,8 @@
 #endif
 
 static char g_err[512];
-static char g_json[65536];
+static char *g_json = NULL;
+static size_t g_json_cap = 0;
 static uint8_t *g_out_buf = NULL;
 static size_t g_out_len = 0;
 
@@ -44,30 +46,47 @@ static char *dup_str_safe(const char *s) {
     return p;
 }
 
-/* Safe append helpers for building JSON without truncation UB */
+/* Dynamically grown JSON output buffer backed by g_json (no silent 64 KB truncation) */
 typedef struct {
-    char *buf;
-    size_t cap;
     size_t pos;
+    bool oom;
 } jbuf;
 
-static void jb_init(jbuf *j, char *buf, size_t cap) {
-    j->buf = buf;
-    j->cap = cap;
+static bool jb_reserve(jbuf *j, size_t extra) {
+    if (j->oom) return false;
+    size_t need = j->pos + extra + 1;
+    if (need <= g_json_cap && g_json) return true;
+    size_t ncap = g_json_cap ? g_json_cap : 4096;
+    while (ncap < need) {
+        if (ncap > ((size_t)-1) / 2) { j->oom = true; return false; }
+        ncap *= 2;
+    }
+    char *nb = (char *)realloc(g_json, ncap);
+    if (!nb) { j->oom = true; return false; }
+    g_json = nb;
+    g_json_cap = ncap;
+    return true;
+}
+
+static void jb_init(jbuf *j) {
     j->pos = 0;
-    if (cap > 0) buf[0] = '\0';
+    j->oom = false;
+    if (jb_reserve(j, 0)) g_json[0] = '\0';
 }
 
 static void jb_raw(jbuf *j, const char *s) {
-    if (!s) return;
-    while (*s && j->pos + 1 < j->cap) j->buf[j->pos++] = *s++;
-    if (j->cap > 0) j->buf[j->pos] = '\0';
+    if (!s || j->oom) return;
+    size_t n = strlen(s);
+    if (!jb_reserve(j, n)) return;
+    memcpy(g_json + j->pos, s, n);
+    j->pos += n;
+    g_json[j->pos] = '\0';
 }
 
 static void jb_str(jbuf *j, const char *s) {
     jb_raw(j, "\"");
-    if (s) {
-        for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+    if (s && !j->oom) {
+        for (const unsigned char *p = (const unsigned char *)s; *p && !j->oom; p++) {
             char tmp[8];
             if (*p == '"') jb_raw(j, "\\\"");
             else if (*p == '\\') jb_raw(j, "\\\\");
@@ -78,10 +97,9 @@ static void jb_str(jbuf *j, const char *s) {
                 snprintf(tmp, sizeof(tmp), "\\u%04x", (unsigned)*p);
                 jb_raw(j, tmp);
             } else {
-                if (j->pos + 1 < j->cap) {
-                    j->buf[j->pos++] = (char)*p;
-                    j->buf[j->pos] = '\0';
-                }
+                if (!jb_reserve(j, 1)) return;
+                g_json[j->pos++] = (char)*p;
+                g_json[j->pos] = '\0';
             }
         }
     }
@@ -96,6 +114,15 @@ static void jb_int(jbuf *j, long long v) {
 
 static void jb_bool(jbuf *j, bool v) {
     jb_raw(j, v ? "true" : "false");
+}
+
+/* JSON has no inf/nan; "%.2f" of -DBL_MAX is 313 chars + NUL. */
+static void jb_fixed2(jbuf *j, double v) {
+    char tmp[320];
+    if (!isfinite(v)) { jb_raw(j, "null"); return; }
+    int n = snprintf(tmp, sizeof(tmp), "%.2f", v);
+    if (n < 0 || (size_t)n >= sizeof(tmp)) { j->oom = true; return; }
+    jb_raw(j, tmp);
 }
 
 PV_EXPORT("pv_alloc")
@@ -123,7 +150,7 @@ const char *pv_wasm_last_error(void) {
 
 PV_EXPORT("pv_json_ptr")
 const char *pv_wasm_json_ptr(void) {
-    return g_json;
+    return g_json ? g_json : "";
 }
 
 PV_EXPORT("pv_out_ptr")
@@ -149,7 +176,7 @@ void pv_wasm_out_clear(void) {
 PV_EXPORT("pv_presets_json")
 int pv_wasm_presets_json(void) {
     jbuf j;
-    jb_init(&j, g_json, sizeof(g_json));
+    jb_init(&j);
     jb_raw(&j, "[");
     for (int i = 0; i < (int)PV_PW_PRESET_COUNT; i++) {
         if (i > 0) jb_raw(&j, ",");
@@ -185,7 +212,7 @@ int pv_wasm_analyze_password(const char *pw) {
     pv_pw_analysis a;
     pv_analyze_password(pw ? pw : "", &a);
     jbuf j;
-    jb_init(&j, g_json, sizeof(g_json));
+    jb_init(&j);
     jb_raw(&j, "{\"effective_bits\":"); jb_int(&j, a.effective_bits);
     jb_raw(&j, ",\"score\":"); jb_int(&j, a.score);
     jb_raw(&j, ",\"byte_len\":"); jb_int(&j, a.byte_len);
@@ -267,7 +294,7 @@ int pv_wasm_inspect_ex(const uint8_t *data, size_t len, const char *test_pw,
                        const uint8_t *kf, size_t kf_len) {
     g_err[0] = '\0';
     jbuf j;
-    jb_init(&j, g_json, sizeof(g_json));
+    jb_init(&j);
 
     if (!data || len == 0) {
         set_wasm_err("Empty input file.");
@@ -381,7 +408,7 @@ int pv_wasm_decrypt_ex(const uint8_t *data, size_t len, const char *pw,
     g_out_len = plain_len;
 
     jbuf j;
-    jb_init(&j, g_json, sizeof(g_json));
+    jb_init(&j);
     jb_raw(&j, "{\"was_vault\":"); jb_bool(&j, was_vault);
     jb_raw(&j, ",\"role\":"); jb_str(&j, role ? role : "valid");
     jb_raw(&j, ",\"out_len\":"); jb_int(&j, (long long)plain_len);
@@ -604,7 +631,7 @@ int pv_wasm_combine_encrypt_ex(const char *user_pw, const char *owner_pw,
     g_out_len = final_len;
 
     jbuf j;
-    jb_init(&j, g_json, sizeof(g_json));
+    jb_init(&j);
     jb_raw(&j, "{\"total_pages\":"); jb_int(&j, res.total_pages);
     jb_raw(&j, ",\"deduped_streams\":"); jb_int(&j, res.deduped_streams);
     jb_raw(&j, ",\"sanitized_items\":"); jb_int(&j, res.sanitized_items);
@@ -842,17 +869,21 @@ int pv_wasm_page_boxes(const uint8_t *data, size_t len, const char *unlock_pw) {
     if (!ok) return 0;
 
     jbuf j;
-    jb_init(&j, g_json, sizeof(g_json));
+    jb_init(&j);
     jb_raw(&j, "[");
     for (size_t i = 0; i < count; i++) {
-        char tmp[96];
         if (i > 0) jb_raw(&j, ",");
-        snprintf(tmp, sizeof(tmp), "{\"w\":%.2f,\"h\":%.2f,\"rot\":%d}",
-                 boxes[i].width, boxes[i].height, boxes[i].rotate);
-        jb_raw(&j, tmp);
+        jb_raw(&j, "{\"w\":"); jb_fixed2(&j, boxes[i].width);
+        jb_raw(&j, ",\"h\":"); jb_fixed2(&j, boxes[i].height);
+        jb_raw(&j, ",\"rot\":"); jb_int(&j, boxes[i].rotate);
+        jb_raw(&j, "}");
     }
     jb_raw(&j, "]");
     free(boxes);
+    if (j.oom) {
+        set_wasm_err("Out of memory building page boxes JSON.");
+        return 0;
+    }
     return 1;
 }
 
@@ -915,7 +946,7 @@ int pv_wasm_apply_edits(const uint8_t *data, size_t len, const char *unlock_pw) 
     g_out_len = out_len;
 
     jbuf j;
-    jb_init(&j, g_json, sizeof(g_json));
+    jb_init(&j);
     jb_raw(&j, "{\"total_pages\":"); jb_int(&j, total_pages);
     jb_raw(&j, ",\"applied_edits\":"); jb_int(&j, (long long)n);
     jb_raw(&j, ",\"out_len\":"); jb_int(&j, (long long)out_len);
