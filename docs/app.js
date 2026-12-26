@@ -11,6 +11,7 @@
     busy: false,
     worker: null,
     directEngine: null,
+    cachedWasm: null,         /* { module: WebAssembly.Module, bytes: Uint8Array, sha256: string } */
     wasmSha256: '',
     nextRpcId: 1,
     pending: new Map(),
@@ -601,12 +602,24 @@
 
   /* ---------- WASM RPC (Worker with direct fallback + SHA-256 verification) ---------- */
 
+  function rejectAllPending(err) {
+    const pending = Array.from(state.pending.values());
+    state.pending.clear();
+    for (const p of pending) p.reject(err);
+  }
+
   function rawRpc(cmd, payload) {
     if (state.worker) {
       return new Promise((resolve, reject) => {
         const id = state.nextRpcId++;
         state.pending.set(id, { resolve, reject });
-        state.worker.postMessage(Object.assign({ id, cmd }, payload || {}));
+        try {
+          state.worker.postMessage(Object.assign({ id, cmd }, payload || {}));
+        } catch (err) {
+          /* A pending entry that can never settle would block every later respawn in rpc() */
+          state.pending.delete(id);
+          reject(err);
+        }
       });
     }
     if (state.directEngine) {
@@ -686,10 +699,29 @@
     state.readyPromise = new Promise((resolve) => { markReady = resolve; });
     try {
       await initEngineInner();
+    } catch (err) {
+      /* Otherwise a failed restart leaves no engine and rpc() never tries again */
+      state.needsRespawn = true;
+      throw err;
     } finally {
       state.readyPromise = null;
       markReady();
     }
+  }
+
+  async function ensureVerifiedWasm() {
+    if (state.cachedWasm) return state.cachedWasm;
+    let rawBytes = null;
+    if (typeof window.__PDFVAULT_WASM_B64__ === 'string') {
+      rawBytes = decodeBase64(window.__PDFVAULT_WASM_B64__);
+    } else {
+      const resp = await fetch('./pdfvault.wasm', { credentials: 'omit', cache: 'no-store' });
+      if (!resp.ok) throw new Error('Failed to load pdfvault.wasm (HTTP ' + resp.status + ')');
+      rawBytes = new Uint8Array(await resp.arrayBuffer());
+    }
+    const compiled = await window.PDFVaultEngine.compileVerified(rawBytes);
+    state.cachedWasm = compiled;
+    return compiled;
   }
 
   async function initEngineInner() {
@@ -703,30 +735,40 @@
       state.worker = null;
     }
     state.directEngine = null;
-    for (const [, p] of state.pending) p.reject(new Error('Engine restarted — please retry.'));
-    state.pending.clear();
+    rejectAllPending(new Error('Engine restarted — please retry.'));
     state.ready = false;
 
     let presets = null;
     let wasmSha256 = '';
 
-    const embeddedB64 = typeof window.__PDFVAULT_WASM_B64__ === 'string' ? window.__PDFVAULT_WASM_B64__ : null;
-    const embeddedWasm = embeddedB64 ? decodeBase64(embeddedB64) : null;
+    /* Verify SHA-256 and compile WebAssembly.Module once per tab; subsequent worker respawns
+       ("Clear all", idle wipe, 768 MiB recycle) reuse the verified module with zero network I/O
+       while still creating a fresh WebAssembly.Instance with zeroed linear memory. */
+    const cached = await ensureVerifiedWasm();
+    const isEmbedded = typeof window.__PDFVAULT_WASM_B64__ === 'string';
 
     try {
       let worker = null;
-      if (embeddedWasm && typeof window.__PDFVAULT_WORKER_SRC__ === 'string') {
+      if (isEmbedded && typeof window.__PDFVAULT_WORKER_SRC__ === 'string') {
         const blob = new Blob([window.__PDFVAULT_WORKER_SRC__], { type: 'application/javascript' });
         const url = URL.createObjectURL(blob);
         worker = new Worker(url);
         setTimeout(() => URL.revokeObjectURL(url), 5000);
-      } else if (!embeddedWasm) {
+      } else if (!isEmbedded) {
         worker = new Worker('./worker.js');
       }
 
       if (worker) {
         worker.onmessage = (ev) => {
+          if (state.worker !== worker) return;
           const msg = ev.data || {};
+          if (msg.messageError) {
+            /* The worker could not deserialize a request (e.g. a WebAssembly.Module it may not receive) */
+            const err = new Error('Worker could not receive the request.');
+            err.name = 'DataCloneError';
+            rejectAllPending(err);
+            return;
+          }
           if (msg.fatal || (msg.mem && msg.mem > RESPAWN_AFTER_BYTES)) state.needsRespawn = true;
           const p = state.pending.get(msg.id);
           if (!p) return;
@@ -735,11 +777,22 @@
           else p.reject(new Error(msg.error || 'Worker error'));
         };
         worker.onerror = () => {
-          for (const [, p] of state.pending) p.reject(new Error('Worker failed to load'));
-          state.pending.clear();
+          if (state.worker !== worker) return;
+          state.needsRespawn = true;
+          rejectAllPending(new Error('Worker failed to load'));
         };
         state.worker = worker;
-        const initRes = await rawRpc('init', embeddedWasm ? { wasmBytes: embeddedWasm.slice().buffer } : {});
+        let initRes;
+        try {
+          initRes = await rawRpc('init', { wasmModule: cached.module, wasmSha256: cached.sha256 });
+        } catch (cloneErr) {
+          /* Some browsers disallow cloning WebAssembly.Module to blob: workers from file:// origins */
+          if (cloneErr && /DataCloneError|clone/i.test(String(cloneErr.name || cloneErr.message))) {
+            initRes = await rawRpc('init', { wasmBytes: cached.bytes.slice().buffer });
+          } else {
+            throw cloneErr;
+          }
+        }
         presets = initRes.presets;
         wasmSha256 = initRes.wasmSha256 || '';
       }
@@ -749,17 +802,11 @@
         try { state.worker.terminate(); } catch (__) {}
         state.worker = null;
       }
-      state.pending.clear();
+      rejectAllPending(err);
     }
 
     if (!presets) {
-      let bytes = embeddedWasm;
-      if (!bytes) {
-        const resp = await fetch('./pdfvault.wasm', { credentials: 'omit', cache: 'no-store' });
-        if (!resp.ok) throw new Error('Failed to load pdfvault.wasm (HTTP ' + resp.status + ')');
-        bytes = new Uint8Array(await resp.arrayBuffer());
-      }
-      const eng = window.PDFVaultEngine.createEngine(bytes);
+      const eng = window.PDFVaultEngine.createEngine(cached.module, cached.sha256);
       await eng.init();
       state.directEngine = eng;
       presets = eng.getPresets();
