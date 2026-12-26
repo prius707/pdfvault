@@ -7,7 +7,7 @@
   <meta name="referrer" content="no-referrer">
   <title>PDFVault</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23191918'/%3E%3Crect x='9' y='15' width='14' height='10' rx='1.5' fill='none' stroke='%23f5f4ef' stroke-width='2'/%3E%3Cpath d='M12 15v-3a4 4 0 0 1 8 0v3' fill='none' stroke='%23f5f4ef' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./style.css" integrity="sha384-A4k5IAPSZMTMYTFLzqxDCnfO7zDd/ST6LLAuhs5u70qCCYionrbRQDJdUYkOd8aZ">
+  <link rel="stylesheet" href="./style.css" integrity="sha384-H+pcTCHKKQfM41ZOA6+QoxuApCjFdhbY4errRu10PXeSJdurEKWjDG5kzgzfIZsF">
 </head>
 <body>
   <header class="site-header">
@@ -91,9 +91,9 @@
             <button type="button" class="btn" id="btnCopyPw" data-tip="Copies the password, then clears your clipboard after 30 seconds">Copy</button>
           </div>
 
-          <div class="meter-box" id="meterBox">
+          <div class="meter-box">
             <progress class="meter-progress" id="meterProg" max="256" value="0" aria-label="Password strength"></progress>
-            <div class="meter-row" id="meterRow">
+            <div class="meter-row">
               <span class="meter-label" id="meterLabel">No password yet</span>
               <span id="meterBits"></span>
             </div>
@@ -487,8 +487,8 @@
     <div class="integrity-box hidden" id="integrityBox"></div>
   </footer>
 
-  <script src="./engine.js" integrity="sha384-JBh3fNriiX85TlSw5aVstsz8gaMYwYRwRH7haR9zPyvzePOKpe7VWD4G8jvkOdwN"></script>
-  <script src="./app.js" integrity="sha384-sYsUXhm/7sfKOTEZorsKk3J2m6L8+Y6pL1+FZYDnz6icKrN2ZWgUl2ZSPrhO6LV9"></script>
-  <script src="./sign.js" integrity="sha384-yhjRm4ZfAMYdB7TxgZRc84VpEplsKXjINw/r1v8IX860L9N8QRvnujTwLvzoX0T3"></script>
+  <script src="./engine.js" integrity="sha384-BjSAL2NX3RC3fjdKo7g73oWEPs+AgKsgU+d54VkMifcbPlb/lnO/WtT9JmBo5LYd"></script>
+  <script src="./app.js" integrity="sha384-l/CVSKkeLDNxT0Al2Byl+vzoOtYN87R0fcbjhCmHJQoMJD+Qdy0BywtE9nAFTNyS"></script>
+  <script src="./sign.js" integrity="sha384-VVOmwMzSSBHKmtl4tQcVzTKaiQAceibJNpg9wTOChUU5ZQdI+4MFHQ8fu1ZNkxLB"></script>
 </body>
 </html>

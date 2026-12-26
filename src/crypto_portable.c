@@ -1,13 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef __wasm__
-#include <fcntl.h>
-#include <unistd.h>
-#endif
 #include "crypto.h"
 
-#ifdef __wasm__
 __attribute__((import_module("env"), import_name("pv_host_random")))
 extern int pv_host_random(uint8_t *out, size_t len);
 
@@ -15,21 +10,6 @@ bool pv_random_bytes(uint8_t *out, size_t len) {
     if (len == 0) return true;
     return pv_host_random(out, len) == 0;
 }
-#else
-bool pv_random_bytes(uint8_t *out, size_t len) {
-    if (len == 0) return true;
-    int fd = open("/dev/urandom", O_RDONLY);
-    if (fd < 0) return false;
-    size_t got = 0;
-    while (got < len) {
-        ssize_t n = read(fd, out + got, len - got);
-        if (n <= 0) { close(fd); return false; }
-        got += (size_t)n;
-    }
-    close(fd);
-    return true;
-}
-#endif
 
 void pv_secure_zero(void *ptr, size_t len) {
     volatile uint8_t *p = (volatile uint8_t *)ptr;
@@ -81,7 +61,7 @@ static void sha256_block(uint32_t s[8], const uint8_t b[64]) {
     s[0]+=a; s[1]+=bv; s[2]+=c; s[3]+=d; s[4]+=e; s[5]+=f; s[6]+=g; s[7]+=h;
 }
 
-bool pv_sha256(const uint8_t *data, size_t len, uint8_t out[32]) {
+void pv_sha256(const uint8_t *data, size_t len, uint8_t out[32]) {
     uint32_t s[8] = {
         0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
         0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19
@@ -107,7 +87,6 @@ bool pv_sha256(const uint8_t *data, size_t len, uint8_t out[32]) {
         out[k*4+2] = (uint8_t)(s[k] >> 8);
         out[k*4+3] = (uint8_t)(s[k]);
     }
-    return true;
 }
 
 /* --- SHA-384 / SHA-512 --- */
@@ -181,22 +160,20 @@ static void sha512_core(const uint64_t init[8], const uint8_t *data, size_t len,
             out[k*8 + j] = (uint8_t)(s[k] >> (56 - j * 8));
 }
 
-bool pv_sha384(const uint8_t *data, size_t len, uint8_t out[48]) {
+void pv_sha384(const uint8_t *data, size_t len, uint8_t out[48]) {
     static const uint64_t iv[8] = {
         0xcbbb9d5dc1059ed8ULL,0x629a292a367cd507ULL,0x9159015a3070dd17ULL,0x152fecd8f70e5939ULL,
         0x67332667ffc00b31ULL,0x8eb44a8768581511ULL,0xdb0c2e0d64f98fa7ULL,0x47b5481dbefa4fa4ULL
     };
     sha512_core(iv, data, len, out, 6);
-    return true;
 }
 
-bool pv_sha512(const uint8_t *data, size_t len, uint8_t out[64]) {
+void pv_sha512(const uint8_t *data, size_t len, uint8_t out[64]) {
     static const uint64_t iv[8] = {
         0x6a09e667f3bcc908ULL,0xbb67ae8584caa73bULL,0x3c6ef372fe94f82bULL,0xa54ff53a5f1d36f1ULL,
         0x510e527fade682d1ULL,0x9b05688c2b3e6c1fULL,0x1f83d9abfb41bd6bULL,0x5be0cd19137e2179ULL
     };
     sha512_core(iv, data, len, out, 8);
-    return true;
 }
 
 /* --- MD5 (for legacy V=1..4 PDF decryption) --- */
@@ -237,7 +214,7 @@ static void md5_block(uint32_t s[4], const uint8_t b[64]) {
     s[0]+=A; s[1]+=B; s[2]+=C; s[3]+=D;
 }
 
-bool pv_md5(const uint8_t *data, size_t len, uint8_t out[16]) {
+void pv_md5(const uint8_t *data, size_t len, uint8_t out[16]) {
     uint32_t s[4] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476 };
     size_t i = 0;
     for (; i + 64 <= len; i += 64) md5_block(s, data + i);
@@ -260,7 +237,6 @@ bool pv_md5(const uint8_t *data, size_t len, uint8_t out[16]) {
         out[k*4+2] = (uint8_t)(s[k] >> 16);
         out[k*4+3] = (uint8_t)(s[k] >> 24);
     }
-    return true;
 }
 
 /* --- AES-128 / AES-256 (FIPS 197) --- */
@@ -430,23 +406,21 @@ bool pv_aes_cbc_decrypt_nopad(const uint8_t *key, size_t key_len,
     return true;
 }
 
-bool pv_aes256_ecb_encrypt_block(const uint8_t key[32], const uint8_t in[16], uint8_t out[16]) {
+void pv_aes256_ecb_encrypt_block(const uint8_t key[32], const uint8_t in[16], uint8_t out[16]) {
     aes_ctx ctx;
     aes_init(&ctx, key, 32);
     aes_enc_block(&ctx, in, out);
     pv_secure_zero(&ctx, sizeof(ctx));
-    return true;
 }
 
-bool pv_aes256_ecb_decrypt_block(const uint8_t key[32], const uint8_t in[16], uint8_t out[16]) {
+void pv_aes256_ecb_decrypt_block(const uint8_t key[32], const uint8_t in[16], uint8_t out[16]) {
     aes_ctx ctx;
     aes_init(&ctx, key, 32);
     aes_dec_block(&ctx, in, out);
     pv_secure_zero(&ctx, sizeof(ctx));
-    return true;
 }
 
-/* --- NIST SP 800-38D AES-256-GCM (portable POSIX verification backend) --- */
+/* --- NIST SP 800-38D AES-256-GCM --- */
 static void ghash_mul(uint8_t X[16], const uint8_t H[16]) {
     uint8_t Z[16] = {0}, V[16];
     memcpy(V, H, 16);
@@ -517,7 +491,7 @@ static void gcm_ctr_crypt(const aes_ctx *ctx, const uint8_t J0[16],
     pv_secure_zero(ks, sizeof(ks));
 }
 
-bool pv_aes256_gcm_encrypt(const uint8_t key[32], const uint8_t nonce[12],
+void pv_aes256_gcm_encrypt(const uint8_t key[32], const uint8_t nonce[12],
                            const uint8_t *aad, size_t aad_len,
                            const uint8_t *plain, size_t plain_len,
                            uint8_t *ct, uint8_t tag[16]) {
@@ -531,7 +505,6 @@ bool pv_aes256_gcm_encrypt(const uint8_t key[32], const uint8_t nonce[12],
     gcm_compute_tag(&ctx, H, J0, aad, aad_len, ct, plain_len, tag);
     pv_secure_zero(&ctx, sizeof(ctx));
     pv_secure_zero(H, sizeof(H));
-    return true;
 }
 
 bool pv_aes256_gcm_decrypt(const uint8_t key[32], const uint8_t nonce[12],

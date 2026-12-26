@@ -26,25 +26,17 @@ static bool rand_range(uint32_t max, uint32_t *out) {
     }
 }
 
-bool pv_generate_strong_password(int length, char *out, size_t out_cap) {
-    if (length < 16) length = 16;
-    if (length > 127) length = 127;
+static bool generate_from_alphabet(int length, const char *alphabet, uint32_t alen,
+                                   const char *const *classes, int class_count,
+                                   char *out, size_t out_cap) {
     if ((size_t)length + 1 > out_cap) return false;
-
-    uint32_t alen = (uint32_t)(sizeof(PW_MIXED) - 1);
     for (int i = 0; i < length; i++) {
         uint32_t idx = 0;
         if (!rand_range(alen, &idx)) return false;
-        out[i] = PW_MIXED[idx];
+        out[i] = alphabet[idx];
     }
-    static const char *const classes[4] = {
-        "abcdefghijkmnopqrstuvwxyz",
-        "ABCDEFGHJKLMNPQRSTUVWXYZ",
-        "23456789",
-        "!@#$%^&*-_=+?~"
-    };
     int used[4] = {-1, -1, -1, -1};
-    for (int c = 0; c < 4; c++) {
+    for (int c = 0; c < class_count; c++) {
         uint32_t pos = 0, ch = 0;
         for (;;) {
             if (!rand_range((uint32_t)length, &pos)) return false;
@@ -60,35 +52,27 @@ bool pv_generate_strong_password(int length, char *out, size_t out_cap) {
     return true;
 }
 
+static bool generate_strong_password(int length, char *out, size_t out_cap) {
+    if (length < 16) length = 16;
+    if (length > 127) length = 127;
+    static const char *const classes[4] = {
+        "abcdefghijkmnopqrstuvwxyz",
+        "ABCDEFGHJKLMNPQRSTUVWXYZ",
+        "23456789",
+        "!@#$%^&*-_=+?~"
+    };
+    return generate_from_alphabet(length, PW_MIXED, (uint32_t)(sizeof(PW_MIXED) - 1),
+                                  classes, 4, out, out_cap);
+}
+
 static bool generate_alnum(int length, char *out, size_t out_cap) {
-    if ((size_t)length + 1 > out_cap) return false;
-    uint32_t alen = (uint32_t)(sizeof(PW_ALNUM) - 1);
-    for (int i = 0; i < length; i++) {
-        uint32_t idx = 0;
-        if (!rand_range(alen, &idx)) return false;
-        out[i] = PW_ALNUM[idx];
-    }
-    /* Ensure lower, upper, digit are all present */
     static const char *const classes[3] = {
         "abcdefghijkmnopqrstuvwxyz",
         "ABCDEFGHJKLMNPQRSTUVWXYZ",
         "23456789"
     };
-    int used[3] = {-1, -1, -1};
-    for (int c = 0; c < 3; c++) {
-        uint32_t pos = 0, ch = 0;
-        for (;;) {
-            if (!rand_range((uint32_t)length, &pos)) return false;
-            bool dup = false;
-            for (int j = 0; j < c; j++) if (used[j] == (int)pos) dup = true;
-            if (!dup) break;
-        }
-        used[c] = (int)pos;
-        if (!rand_range((uint32_t)strlen(classes[c]), &ch)) return false;
-        out[pos] = classes[c][ch];
-    }
-    out[length] = '\0';
-    return true;
+    return generate_from_alphabet(length, PW_ALNUM, (uint32_t)(sizeof(PW_ALNUM) - 1),
+                                  classes, 3, out, out_cap);
 }
 
 static bool generate_grouped_blocks(int blocks, int block_len, char *out, size_t out_cap) {
@@ -107,7 +91,7 @@ static bool generate_grouped_blocks(int blocks, int block_len, char *out, size_t
 }
 
 /* Generates unique Title-Cased BIP-39 words (zero repeats) + random 2 digits + random symbol */
-bool pv_generate_passphrase(int word_count, char *out, size_t out_cap) {
+static bool generate_passphrase(int word_count, char *out, size_t out_cap) {
     if (word_count < 6) word_count = 6;
     if (word_count > 14) word_count = 14;
 
@@ -145,13 +129,13 @@ bool pv_generate_passphrase(int word_count, char *out, size_t out_cap) {
 
 bool pv_generate_preset(pv_pw_preset preset, char *out, size_t out_cap) {
     switch (preset) {
-        case PV_PW_PQ42:      return pv_generate_strong_password(42, out, out_cap);
-        case PV_PW_MAX127:    return pv_generate_strong_password(127, out, out_cap);
+        case PV_PW_PQ42:      return generate_strong_password(42, out, out_cap);
+        case PV_PW_MAX127:    return generate_strong_password(127, out, out_cap);
         case PV_PW_CLEAN32:   return generate_alnum(32, out, out_cap);
         case PV_PW_GROUPED36: return generate_grouped_blocks(6, 6, out, out_cap);
-        case PV_PW_PHRASE12:  return pv_generate_passphrase(12, out, out_cap);
-        case PV_PW_PHRASE8:   return pv_generate_passphrase(8, out, out_cap);
-        default:              return pv_generate_strong_password(42, out, out_cap);
+        case PV_PW_PHRASE12:  return generate_passphrase(12, out, out_cap);
+        case PV_PW_PHRASE8:   return generate_passphrase(8, out, out_cap);
+        default:              return generate_strong_password(42, out, out_cap);
     }
 }
 
@@ -176,40 +160,6 @@ const char *pv_preset_cli_name(pv_pw_preset preset) {
         case PV_PW_PHRASE12:  return "phrase12";
         case PV_PW_PHRASE8:   return "phrase8";
         default:              return "pq42";
-    }
-}
-
-static void format_crack_time(int bits, double guesses_per_sec, char *out, size_t cap) {
-    double log10_sec = ((double)bits - 1.0) * 0.3010299956639812 - log10(guesses_per_sec);
-    if (bits <= 0 || log10_sec < 0.0) {
-        snprintf(out, cap, "< 1 second (Instant)");
-        return;
-    }
-    if (log10_sec < 1.778) {
-        snprintf(out, cap, "~%.0f seconds", pow(10.0, log10_sec));
-        return;
-    }
-    if (log10_sec < 3.556) {
-        snprintf(out, cap, "~%.0f minutes", pow(10.0, log10_sec) / 60.0);
-        return;
-    }
-    if (log10_sec < 4.936) {
-        snprintf(out, cap, "~%.1f hours", pow(10.0, log10_sec) / 3600.0);
-        return;
-    }
-    if (log10_sec < 7.499) {
-        snprintf(out, cap, "~%.0f days", pow(10.0, log10_sec) / 86400.0);
-        return;
-    }
-    double log10_years = log10_sec - 7.499094;
-    if (log10_years < 6.0) {
-        snprintf(out, cap, "~%.0f years", pow(10.0, log10_years));
-    } else if (log10_years < 9.0) {
-        snprintf(out, cap, "~%.1f million years", pow(10.0, log10_years - 6.0));
-    } else if (log10_years < 12.0) {
-        snprintf(out, cap, "~%.1f billion yrs", pow(10.0, log10_years - 9.0));
-    } else {
-        snprintf(out, cap, "~10^%.0f yrs", floor(log10_years));
     }
 }
 
@@ -310,14 +260,10 @@ static bool looks_like_grouped_alnum(const char *pw, size_t n, int *out_alnum) {
 
 void pv_analyze_password(const char *pw, pv_pw_analysis *out) {
     memset(out, 0, sizeof(*out));
-    if (!pw || !pw[0]) {
-        strcpy(out->label, "Empty");
-        return;
-    }
+    if (!pw || !pw[0]) return;
 
     size_t n = strlen(pw);
     out->byte_len = (int)n;
-    out->exceeds_pdf_limit = (n > 127);
 
     bool has_lo = false, has_hi = false, has_dig = false, has_sym = false, has_sp = false, has_uni = false;
     int freq[256] = {0};
@@ -410,7 +356,7 @@ void pv_analyze_password(const char *pw, pv_pw_analysis *out) {
         append_warn(out->warnings, sizeof(out->warnings), "predictable Word+Digits pattern");
         penalty += 32.0;
     }
-    if (out->exceeds_pdf_limit) {
+    if (n > 127) {
         append_warn(out->warnings, sizeof(out->warnings), "PDF truncates after 127 bytes");
     }
 
@@ -418,16 +364,4 @@ void pv_analyze_password(const char *pw, pv_pw_analysis *out) {
     if (bits < 0) bits = 0;
     if (bits > 256) bits = 256;
     out->effective_bits = bits;
-
-    format_crack_time(bits, 1000000.0, out->crack_time_pdf, sizeof(out->crack_time_pdf));
-    /* Argon2id 64 MiB x 4 passes is memory-bandwidth bound: ~768 MiB of traffic per guess, so a
-       high-end GPU manages on the order of 500-1000 guesses/s. 8 GPUs ~= 5,000 guesses/s. */
-    format_crack_time(bits, 5000.0, out->crack_time_vault, sizeof(out->crack_time_vault));
-
-    if (bits >= 240) { out->score = 5; strcpy(out->label, "Maximum (256-bit)"); }
-    else if (bits >= 115) { out->score = 5; strcpy(out->label, "Strong"); }
-    else if (bits >= 80) { out->score = 4; strcpy(out->label, "Good"); }
-    else if (bits >= 60) { out->score = 3; strcpy(out->label, "Fair"); }
-    else if (bits >= 40) { out->score = 2; strcpy(out->label, "Weak"); }
-    else { out->score = 1; strcpy(out->label, "Very weak"); }
 }

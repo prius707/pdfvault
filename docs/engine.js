@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
 
-  const EXPECTED_WASM_SHA256 = 'bd2374debc201d3d3e3c3e8eb68f097580bedf2ae3b391ff2fdb4b43dc0dfc7f';
+  const EXPECTED_WASM_SHA256 = 'baf2b1b905f8f577034bdb7e9f5b6ea84f6bbbc0dbb9f71ae06d306680bb8350';
   const te = new TextEncoder();
   const td = new TextDecoder('utf-8');
 
@@ -434,5 +434,49 @@
     return api;
   }
 
-  root.PDFVaultEngine = Object.freeze({ createEngine, EXPECTED_WASM_SHA256 });
+  function dispatchCommand(eng, cmd, msg) {
+    if (cmd === 'generate') {
+      const password = eng.generatePreset(msg.presetId);
+      const analysis = eng.analyzePassword(password);
+      return { result: { password, analysis } };
+    }
+    if (cmd === 'generateKeyfile') {
+      const bytes = eng.generateKeyfile(msg.len || 32);
+      return { result: { bytes: bytes.buffer }, transfer: [bytes.buffer] };
+    }
+    if (cmd === 'analyze') {
+      return { result: eng.analyzePassword(msg.password || '') };
+    }
+    if (cmd === 'inspect') {
+      const kf = msg.keyfileBytes ? new Uint8Array(msg.keyfileBytes) : null;
+      return { result: eng.inspect(new Uint8Array(msg.bytes), msg.testPassword || '', kf) };
+    }
+    if (cmd === 'decrypt') {
+      const kf = msg.keyfileBytes ? new Uint8Array(msg.keyfileBytes) : null;
+      const res = eng.decrypt(new Uint8Array(msg.bytes), msg.password || '', kf);
+      return { result: { info: res.info, bytes: res.bytes.buffer }, transfer: [res.bytes.buffer] };
+    }
+    if (cmd === 'combine') {
+      const inputs = (msg.inputs || []).map((it) => ({
+        bytes: new Uint8Array(it.bytes),
+        name: it.name,
+        pages: it.pages,
+        unlockPassword: it.unlockPassword
+      }));
+      const opts = Object.assign({}, msg.opts || {});
+      if (opts.keyfileBytes) opts.keyfileBytes = new Uint8Array(opts.keyfileBytes);
+      const res = eng.combineAndEncrypt(inputs, opts);
+      return { result: { info: res.info, bytes: res.bytes.buffer }, transfer: [res.bytes.buffer] };
+    }
+    if (cmd === 'pageBoxes') {
+      return { result: eng.pageBoxes(new Uint8Array(msg.bytes), msg.unlockPassword || '') };
+    }
+    if (cmd === 'applyEdits') {
+      const res = eng.applyEdits(new Uint8Array(msg.bytes), msg.unlockPassword || '', msg.edits || []);
+      return { result: { info: res.info, bytes: res.bytes.buffer }, transfer: [res.bytes.buffer] };
+    }
+    throw new Error('Unknown command: ' + cmd);
+  }
+
+  root.PDFVaultEngine = Object.freeze({ createEngine, dispatchCommand, EXPECTED_WASM_SHA256 });
 })(typeof self !== 'undefined' ? self : globalThis);

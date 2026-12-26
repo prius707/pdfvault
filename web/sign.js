@@ -96,29 +96,11 @@
     crop.height = h;
     crop.getContext('2d').drawImage(canvas, minX, minY, w, h, 0, 0, w, h);
 
-    const cdata = crop.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
-    const rgbRaw = new Uint8Array(w * h * 3);
-    const alphaRaw = new Uint8Array(w * h);
-    for (let i = 0, p = 0, q = 0; i < cdata.length; i += 4) {
-      rgbRaw[p++] = cdata[i];
-      rgbRaw[p++] = cdata[i + 1];
-      rgbRaw[p++] = cdata[i + 2];
-      alphaRaw[q++] = cdata[i + 3];
-    }
-
-    const rgbZ = await deflateZlib(rgbRaw);
-    const alphaZ = await deflateZlib(alphaRaw);
-    const bothCompressed = rgbZ.compressed && alphaZ.compressed;
-
-    return {
-      imgW: w,
-      imgH: h,
-      rgbData: bothCompressed ? rgbZ.data : rgbRaw,
-      alphaData: bothCompressed ? alphaZ.data : alphaRaw,
-      flateCompressed: bothCompressed,
+    const packed = await canvasToRgbAlpha(crop);
+    return Object.assign(packed, {
       previewCanvas: crop,
       thumbUrl: crop.toDataURL('image/png')
-    };
+    });
   }
 
   /* Smooth quadratic-midpoint Bezier path helper (matches C emit_ink_stroke 1:1) */
@@ -177,7 +159,7 @@
     workingPdfBytes: null,  /* unlocked PDF bytes ready for rendering & stamping */
     fileName: '',
     /* Protection of the opened file, re-applied on Save so a signed copy never silently
-       loses its password: { password, isVault, pValue, memKib, tCost, algorithm } or null */
+       loses its password: { password, isVault, pValue, memKib, tCost } or null */
     source: null,
     pendingReport: null,    /* inspect report of an encrypted file awaiting its password */
     pdfDoc: null,           /* PDF.js document proxy (null if offline fallback) */
@@ -288,6 +270,9 @@
       st.pdfDoc = null;
     }
 
+    if (st.workingPdfBytes && st.workingPdfBytes !== pdfBytes && st.workingPdfBytes !== st.rawFileBytes) {
+      App.zeroU8(st.workingPdfBytes);
+    }
     st.workingPdfBytes = pdfBytes;
     st.fileName = fileName;
     st.pageBoxes = boxes;
@@ -354,6 +339,10 @@
       return;
     }
     App.setStatus($('signStatus'), 'info', 'Opening ' + file.name + '…');
+    if (st.rawFileBytes && st.rawFileBytes !== st.workingPdfBytes) {
+      App.zeroU8(st.rawFileBytes);
+    }
+    st.rawFileBytes = null;
     st.source = null;
     st.pendingReport = null;
     try {
@@ -400,9 +389,7 @@
         isVault: !!rep.is_vault,
         pValue: typeof rep.p_value === 'number' && rep.p_value !== 0 ? rep.p_value : null,
         memKib: rep.mem_kib || 65536,
-        tCost: rep.t_cost || 4,
-        algorithm: rep.algorithm || '',
-        origName: st.fileName
+        tCost: rep.t_cost || 4
       };
       try {
         await loadUnlockedPdf(new Uint8Array(res.bytes), App.stripExt(st.fileName) + '.pdf');
@@ -608,7 +595,7 @@
 
   function setOverlayCursor(cls) {
     const ov = $('signOverlayCanvas');
-    ov.classList.remove('cur-grab', 'cur-grabbing', 'cur-nwse', 'cur-crosshair');
+    ov.classList.remove('cur-grab', 'cur-grabbing', 'cur-nwse');
     if (cls) ov.classList.add(cls);
   }
 
@@ -1317,7 +1304,9 @@
     $('sigUploadInput').value = '';
     if (!f) return;
     try {
-      st.uploadedBitmap = await createImageBitmap(f);
+      const bmp = await createImageBitmap(f);
+      if (st.uploadedBitmap && typeof st.uploadedBitmap.close === 'function') st.uploadedBitmap.close();
+      st.uploadedBitmap = bmp;
       renderUploadedPreview();
     } catch (err) {
       App.setStatus($('signStatus'), 'err', 'Couldn\'t read that picture.', 'Could not decode image: ' + (err && err.message ? err.message : err));
@@ -1560,50 +1549,48 @@
   }
 
   function annToEdit(a) {
-    {
-      if (a.kind === 'text') {
-        return {
-          kind: 'text',
-          pageIndex: a.pageIndex,
-          x: a.x, y: a.y, w: a.w, h: a.h,
-          fontId: a.fontId || 0,
-          fontSize: a.fontSize || 13,
-          rgb: a.rgb,
-          bgRgb: a.bgRgb || 0xffffff,
-          hasBg: !!a.hasBg,
-          text: a.text || ''
-        };
-      }
-      if (a.kind === 'ink') {
-        return {
-          kind: 'ink',
-          pageIndex: a.pageIndex,
-          x: a.x, y: a.y, w: a.w, h: a.h,
-          strokeWidth: a.strokeWidth || 2.2,
-          rgb: a.rgb,
-          inkXY: a.inkXY
-        };
-      }
-      if (a.kind === 'image') {
-        return {
-          kind: 'image',
-          pageIndex: a.pageIndex,
-          x: a.x, y: a.y, w: a.w, h: a.h,
-          imgW: a.imgW,
-          imgH: a.imgH,
-          rgbData: a.rgbData,
-          alphaData: a.alphaData,
-          flateCompressed: !!a.flateCompressed
-        };
-      }
+    if (a.kind === 'text') {
       return {
-        kind: a.kind,
+        kind: 'text',
+        pageIndex: a.pageIndex,
+        x: a.x, y: a.y, w: a.w, h: a.h,
+        fontId: a.fontId || 0,
+        fontSize: a.fontSize || 13,
+        rgb: a.rgb,
+        bgRgb: a.bgRgb || 0xffffff,
+        hasBg: !!a.hasBg,
+        text: a.text || ''
+      };
+    }
+    if (a.kind === 'ink') {
+      return {
+        kind: 'ink',
         pageIndex: a.pageIndex,
         x: a.x, y: a.y, w: a.w, h: a.h,
         strokeWidth: a.strokeWidth || 2.2,
-        rgb: a.rgb
+        rgb: a.rgb,
+        inkXY: a.inkXY
       };
     }
+    if (a.kind === 'image') {
+      return {
+        kind: 'image',
+        pageIndex: a.pageIndex,
+        x: a.x, y: a.y, w: a.w, h: a.h,
+        imgW: a.imgW,
+        imgH: a.imgH,
+        rgbData: a.rgbData,
+        alphaData: a.alphaData,
+        flateCompressed: !!a.flateCompressed
+      };
+    }
+    return {
+      kind: a.kind,
+      pageIndex: a.pageIndex,
+      x: a.x, y: a.y, w: a.w, h: a.h,
+      strokeWidth: a.strokeWidth || 2.2,
+      rgb: a.rgb
+    };
   }
 
   $('btnSignSave').addEventListener('click', async () => {
@@ -1673,50 +1660,55 @@
     unlockAndLoadSignFile();
   });
 
-  if (typeof App.registerSensitiveProbe === 'function') {
-    /* Lets the idle auto-wipe see open documents, edits and session signatures in this tab */
-    App.registerSensitiveProbe(() => !!st.workingPdfBytes || !!st.rawFileBytes ||
-      st.annotations.length > 0 || st.savedSigs.length > 0 || !!st.source);
+  function zeroAnnBuffers(a) {
+    if (!a) return;
+    if (a.rgbData) App.zeroU8(a.rgbData);
+    if (a.alphaData) App.zeroU8(a.alphaData);
   }
 
-  if (typeof App.registerWipeHook === 'function') {
-    App.registerWipeHook(() => {
-      if (st.rawFileBytes) App.zeroU8(st.rawFileBytes);
-      if (st.workingPdfBytes) App.zeroU8(st.workingPdfBytes);
-      st.rawFileBytes = null;
-      st.workingPdfBytes = null;
-      st.source = null;
-      st.pendingReport = null;
-      syncSaveLabel();
-      st.fileName = '';
-      if (st.pdfDoc) {
-        try { st.pdfDoc.destroy(); } catch (_) {}
-        st.pdfDoc = null;
-      }
-      for (const a of st.annotations) {
-        if (a.rgbData) App.zeroU8(a.rgbData);
-        if (a.alphaData) App.zeroU8(a.alphaData);
-      }
-      st.annotations = [];
-      st.undoStack = [];
-      st.selectedId = null;
-      st.savedSigs = [];
-      st.sigStrokes = [];
-      st.uploadedBitmap = null;
-      $('signUnlockPw').value = '';
-      $('sigTypeText').value = '';
-      $('signUnlockBar').classList.add('hidden');
-      $('sigDrawer').classList.add('hidden');
-      $('signWorkspace').classList.add('hidden');
-      $('dropSign').classList.remove('hidden');
-      $('signFileSub').textContent = 'No file open';
-      const pctx = $('signPdfCanvas').getContext('2d');
-      const octx = $('signOverlayCanvas').getContext('2d');
-      pctx.clearRect(0, 0, $('signPdfCanvas').width, $('signPdfCanvas').height);
-      octx.clearRect(0, 0, $('signOverlayCanvas').width, $('signOverlayCanvas').height);
-      renderSigTray();
-      syncPropsPanel();
-      App.setStatus($('signStatus'), '', '');
-    });
-  }
+  /* Lets the idle auto-wipe see open documents, edits and session signatures in this tab */
+  App.registerSensitiveProbe(() => !!st.workingPdfBytes || !!st.rawFileBytes ||
+    st.annotations.length > 0 || st.savedSigs.length > 0 || !!st.source);
+  App.registerBusyProbe(() => st.busy);
+
+  App.registerWipeHook(() => {
+    if (st.rawFileBytes) App.zeroU8(st.rawFileBytes);
+    if (st.workingPdfBytes) App.zeroU8(st.workingPdfBytes);
+    st.rawFileBytes = null;
+    st.workingPdfBytes = null;
+    st.source = null;
+    st.pendingReport = null;
+    syncSaveLabel();
+    st.fileName = '';
+    if (st.pdfDoc) {
+      try { st.pdfDoc.destroy(); } catch (_) {}
+      st.pdfDoc = null;
+    }
+    for (const a of st.annotations) zeroAnnBuffers(a);
+    for (const snap of st.undoStack) {
+      for (const a of snap) zeroAnnBuffers(a);
+    }
+    for (const s of st.savedSigs) zeroAnnBuffers(s.template);
+    st.annotations = [];
+    st.undoStack = [];
+    st.selectedId = null;
+    st.savedSigs = [];
+    st.sigStrokes = [];
+    if (st.uploadedBitmap && typeof st.uploadedBitmap.close === 'function') st.uploadedBitmap.close();
+    st.uploadedBitmap = null;
+    $('signUnlockPw').value = '';
+    $('sigTypeText').value = '';
+    $('signUnlockBar').classList.add('hidden');
+    $('sigDrawer').classList.add('hidden');
+    $('signWorkspace').classList.add('hidden');
+    $('dropSign').classList.remove('hidden');
+    $('signFileSub').textContent = 'No file open';
+    const pctx = $('signPdfCanvas').getContext('2d');
+    const octx = $('signOverlayCanvas').getContext('2d');
+    pctx.clearRect(0, 0, $('signPdfCanvas').width, $('signPdfCanvas').height);
+    octx.clearRect(0, 0, $('signOverlayCanvas').width, $('signOverlayCanvas').height);
+    renderSigTray();
+    syncPropsPanel();
+    App.setStatus($('signStatus'), '', '');
+  });
 })();

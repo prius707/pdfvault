@@ -59,8 +59,10 @@ bool pv_vault_encrypt(const uint8_t *plain, size_t plain_len, const char *passwo
 
     bool ok = pv_random_bytes(salt, 32) &&
               pv_random_bytes(nonce, 12) &&
-              pv_argon2id(pw_norm, pw_len, salt, 32, t_cost, mem_kib, lanes, key, 32) &&
-              pv_aes256_gcm_encrypt(key, nonce, buf, PV_VAULT_HEADER_LEN, plain, plain_len, ct, tag);
+              pv_argon2id(pw_norm, pw_len, salt, 32, t_cost, mem_kib, lanes, key, 32);
+    if (ok) {
+        pv_aes256_gcm_encrypt(key, nonce, buf, PV_VAULT_HEADER_LEN, plain, plain_len, ct, tag);
+    }
 
     pv_secure_zero(pw_norm, sizeof(pw_norm));
     pv_secure_zero(key, sizeof(key));

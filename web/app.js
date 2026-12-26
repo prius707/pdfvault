@@ -33,7 +33,8 @@
     readyPromise: null,
     needsRespawn: false,      /* restart the worker before the next call (after a crash or big job) */
     wipeHooks: [],
-    sensitiveProbes: []
+    sensitiveProbes: [],
+    busyProbes: []
   };
 
   const RESPAWN_AFTER_BYTES = 768 * 1024 * 1024;
@@ -580,8 +581,16 @@
   }, { passive: true });
   $('btnIdleStay').addEventListener('click', noteActivity);
 
+  function isAnyBusy() {
+    if (state.busy) return true;
+    for (const probe of state.busyProbes) {
+      try { if (probe()) return true; } catch (_) {}
+    }
+    return false;
+  }
+
   function idleTick() {
-    if (state.busy) { state.lastActivity = Date.now(); return; }
+    if (isAnyBusy()) { state.lastActivity = Date.now(); return; }
     const idle = Date.now() - state.lastActivity;
     if (idle < IDLE_WIPE_MS - IDLE_WARN_MS || !hasSensitiveDataInMemory()) {
       $('idleBanner').classList.add('hidden');
@@ -612,7 +621,7 @@
     if (state.directEngine) {
       return Promise.resolve().then(() => {
         try {
-          return runDirect(cmd, payload || {});
+          return window.PDFVaultEngine.dispatchCommand(state.directEngine, cmd, payload || {}).result;
         } catch (err) {
           /* A WebAssembly trap can leave the instance's heap inconsistent: rebuild it */
           if (err instanceof WebAssembly.RuntimeError) state.needsRespawn = true;
@@ -634,51 +643,6 @@
       await initEngine();
     }
     return rawRpc(cmd, payload);
-  }
-
-  function runDirect(cmd, msg) {
-    const eng = state.directEngine;
-    if (cmd === 'generate') {
-      const password = eng.generatePreset(msg.presetId);
-      const analysis = eng.analyzePassword(password);
-      return { password, analysis };
-    }
-    if (cmd === 'generateKeyfile') {
-      const bytes = eng.generateKeyfile(msg.len || 32);
-      return { bytes: bytes.buffer };
-    }
-    if (cmd === 'analyze') {
-      return eng.analyzePassword(msg.password || '');
-    }
-    if (cmd === 'inspect') {
-      const kf = msg.keyfileBytes ? new Uint8Array(msg.keyfileBytes) : null;
-      return eng.inspect(new Uint8Array(msg.bytes), msg.testPassword || '', kf);
-    }
-    if (cmd === 'decrypt') {
-      const kf = msg.keyfileBytes ? new Uint8Array(msg.keyfileBytes) : null;
-      const res = eng.decrypt(new Uint8Array(msg.bytes), msg.password || '', kf);
-      return { info: res.info, bytes: res.bytes.buffer };
-    }
-    if (cmd === 'combine') {
-      const inputs = (msg.inputs || []).map((it) => ({
-        bytes: new Uint8Array(it.bytes),
-        name: it.name,
-        pages: it.pages,
-        unlockPassword: it.unlockPassword
-      }));
-      const opts = Object.assign({}, msg.opts || {});
-      if (opts.keyfileBytes) opts.keyfileBytes = new Uint8Array(opts.keyfileBytes);
-      const res = eng.combineAndEncrypt(inputs, opts);
-      return { info: res.info, bytes: res.bytes.buffer };
-    }
-    if (cmd === 'pageBoxes') {
-      return eng.pageBoxes(new Uint8Array(msg.bytes), msg.unlockPassword || '');
-    }
-    if (cmd === 'applyEdits') {
-      const res = eng.applyEdits(new Uint8Array(msg.bytes), msg.unlockPassword || '', msg.edits || []);
-      return { info: res.info, bytes: res.bytes.buffer };
-    }
-    throw new Error('Unknown command: ' + cmd);
   }
 
   async function initEngine() {
@@ -800,15 +764,7 @@
 
   /* ---------- True RAM Wipe + Worker Respawn ---------- */
 
-  async function wipeAllRam(reasonMsg) {
-    clearClipboardTimers();
-    if (state.clipHoldsSecret) {
-      /* Only clear a password we copied — never clobber the user's own clipboard content */
-      try { await writeClipboardText(''); } catch (_) {}
-      state.clipHoldsSecret = false;
-    }
-    state.genPwUnsaved = false;
-
+  function wipeSecretsAndInputs() {
     for (const it of state.queue) {
       zeroU8(it.bytes);
       it.unlockPassword = '';
@@ -826,6 +782,21 @@
     $('ownerPwInput').value = '';
     $('inspectPw').value = '';
     $('decryptPw').value = '';
+    for (const fn of state.wipeHooks) {
+      try { fn(); } catch (_) {}
+    }
+  }
+
+  async function wipeAllRam(reasonMsg) {
+    clearClipboardTimers();
+    if (state.clipHoldsSecret) {
+      /* Only clear a password we copied — never clobber the user's own clipboard content */
+      try { await writeClipboardText(''); } catch (_) {}
+      state.clipHoldsSecret = false;
+    }
+    state.genPwUnsaved = false;
+
+    wipeSecretsAndInputs();
     setPwVisibility(false);
     if (state.decPwVisible) $('btnToggleDecPw').click();
 
@@ -841,10 +812,6 @@
     renderAnalysis(null);
     renderQueue();
 
-    for (const fn of state.wipeHooks) {
-      try { fn(); } catch (_) {}
-    }
-
     setStatus($('inspectStatus'), '', '');
     setStatus($('decryptStatus'), '', '');
 
@@ -859,7 +826,7 @@
   }
 
   $('btnWipeRam').addEventListener('click', () => {
-    if (!state.busy) wipeAllRam();
+    if (!isAnyBusy()) wipeAllRam();
   });
 
   /* ---------- Tabs ---------- */
@@ -914,7 +881,7 @@
   function syncKeyfileUi(scope) {
     const kf = scope === 'protect' ? state.protectKf : (scope === 'inspect' ? state.inspectKf : state.decryptKf);
     const infoEl = $(scope + 'KfInfo');
-    const clearBtn = $(scope + 'KfClear' === 'protectKfClear' ? 'btnProtectKfClear' :
+    const clearBtn = $(scope === 'protect' ? 'btnProtectKfClear' :
       (scope === 'inspect' ? 'btnInspectKfClear' : 'btnDecryptKfClear'));
 
     infoEl.textContent = '';
@@ -1865,21 +1832,7 @@
   window.addEventListener('pagehide', () => {
     clearClipboardTimers();
     if (state.idleTick) clearInterval(state.idleTick);
-    for (const it of state.queue) zeroU8(it.bytes);
-    if (state.inspectFile) zeroU8(state.inspectFile.bytes);
-    if (state.decryptFile) zeroU8(state.decryptFile.bytes);
-    if (state.protectKf) zeroU8(state.protectKf.bytes);
-    if (state.inspectKf) zeroU8(state.inspectKf.bytes);
-    if (state.decryptKf) zeroU8(state.decryptKf.bytes);
-    $('pwInput').value = '';
-    $('pwConfirm').value = '';
-    $('ownerPwInput').value = '';
-    $('inspectPw').value = '';
-    $('decryptPw').value = '';
-    if ($('signUnlockPw')) $('signUnlockPw').value = '';
-    for (const fn of state.wipeHooks) {
-      try { fn(); } catch (_) {}
-    }
+    wipeSecretsAndInputs();
   });
 
   /* Restored from the back/forward cache after pagehide zeroed everything: start clean */
@@ -1890,15 +1843,13 @@
   window.PDFVaultApp = Object.freeze({
     rpc,
     isReady: () => state.ready,
-    switchTab,
     bindDropzone,
     setStatus,
     setTip,
-    plainError,
     showError,
     triggerDownload,
-    triggerDownloadBlob,
     registerSensitiveProbe: (fn) => { if (typeof fn === 'function') state.sensitiveProbes.push(fn); },
+    registerBusyProbe: (fn) => { if (typeof fn === 'function') state.busyProbes.push(fn); },
     stripExt,
     formatBytes,
     zeroU8,
