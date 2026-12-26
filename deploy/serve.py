@@ -16,10 +16,12 @@ Examples:
 
 import argparse
 import functools
+import gzip
 import http.server
 import os
 import ssl
 import sys
+import threading
 
 ALLOWED_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -47,6 +49,64 @@ CSP = (
     "frame-ancestors 'none'; "
     "base-uri 'none';"
 )
+
+
+_GZIP_CACHE = {}
+_GZIP_CACHE_LOCK = threading.Lock()
+
+
+def _parse_qvalue(params) -> float:
+    for param in params:
+        name, _, value = param.partition("=")
+        if name.strip().lower() != "q":
+            continue
+        try:
+            q = float(value.strip())
+        except ValueError:
+            return 0.0
+        return q if 0.0 <= q <= 1.0 else 0.0
+    return 1.0
+
+
+def _accepts_gzip(header_val: str) -> bool:
+    """RFC 9110 §12.5.3: q=0 means "not acceptable"; an explicit gzip entry overrides "*"."""
+    if not header_val:
+        return False
+    gzip_q = None
+    star_q = None
+    for part in header_val.split(","):
+        coding, *params = part.split(";")
+        coding = coding.strip().lower()
+        if coding in ("gzip", "x-gzip"):
+            gzip_q = _parse_qvalue(params)
+        elif coding == "*":
+            star_q = _parse_qvalue(params)
+    if gzip_q is not None:
+        return gzip_q > 0
+    return star_q is not None and star_q > 0
+
+
+def _load_asset(full_path: str, want_gzip: bool):
+    st = os.stat(full_path)
+    key = (full_path, st.st_mtime_ns, st.st_size)
+    with _GZIP_CACHE_LOCK:
+        cached = _GZIP_CACHE.get(key)
+    if cached is None:
+        with open(full_path, "rb") as f:
+            raw = f.read()
+        gz = gzip.compress(raw, compresslevel=6) if len(raw) >= 1024 else None
+        if gz is not None and len(gz) >= len(raw):
+            gz = None
+        cached = (raw, gz)
+        with _GZIP_CACHE_LOCK:
+            # Drop any stale entries for the same path
+            for old_key in [k for k in _GZIP_CACHE if k[0] == full_path]:
+                del _GZIP_CACHE[old_key]
+            _GZIP_CACHE[key] = cached
+    raw, gz = cached
+    if want_gzip and gz is not None:
+        return gz, True
+    return raw, False
 
 
 class HardenedHandler(http.server.BaseHTTPRequestHandler):
@@ -90,9 +150,9 @@ class HardenedHandler(http.server.BaseHTTPRequestHandler):
 
         filename, mime = entry
         full_path = os.path.join(self.web_dir, filename)
+        want_gzip = _accepts_gzip(self.headers.get("Accept-Encoding", ""))
         try:
-            with open(full_path, "rb") as f:
-                data = f.read()
+            data, is_gz = _load_asset(full_path, want_gzip)
         except OSError:
             self.send_response(404)
             self._send_security_headers()
@@ -102,6 +162,9 @@ class HardenedHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self._send_security_headers()
         self.send_header("Content-Type", mime)
+        self.send_header("Vary", "Accept-Encoding")
+        if is_gz:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         if not head_only:
