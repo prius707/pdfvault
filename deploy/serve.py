@@ -55,14 +55,35 @@ _GZIP_CACHE = {}
 _GZIP_CACHE_LOCK = threading.Lock()
 
 
+def _parse_qvalue(params) -> float:
+    for param in params:
+        name, _, value = param.partition("=")
+        if name.strip().lower() != "q":
+            continue
+        try:
+            q = float(value.strip())
+        except ValueError:
+            return 0.0
+        return q if 0.0 <= q <= 1.0 else 0.0
+    return 1.0
+
+
 def _accepts_gzip(header_val: str) -> bool:
+    """RFC 9110 §12.5.3: q=0 means "not acceptable"; an explicit gzip entry overrides "*"."""
     if not header_val:
         return False
+    gzip_q = None
+    star_q = None
     for part in header_val.split(","):
-        token = part.split(";", 1)[0].strip().lower()
-        if token == "gzip":
-            return True
-    return False
+        coding, *params = part.split(";")
+        coding = coding.strip().lower()
+        if coding in ("gzip", "x-gzip"):
+            gzip_q = _parse_qvalue(params)
+        elif coding == "*":
+            star_q = _parse_qvalue(params)
+    if gzip_q is not None:
+        return gzip_q > 0
+    return star_q is not None and star_q > 0
 
 
 def _load_asset(full_path: str, want_gzip: bool):
