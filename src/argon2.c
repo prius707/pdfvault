@@ -186,38 +186,47 @@ static inline uint64_t fBlaMka(uint64_t x, uint64_t y) {
     c = fBlaMka(c, d); b = ror64(b ^ c, 63); \
 } while (0)
 
-static void blamka_round(uint64_t *v0, uint64_t *v1, uint64_t *v2, uint64_t *v3,
-                         uint64_t *v4, uint64_t *v5, uint64_t *v6, uint64_t *v7,
-                         uint64_t *v8, uint64_t *v9, uint64_t *v10, uint64_t *v11,
-                         uint64_t *v12, uint64_t *v13, uint64_t *v14, uint64_t *v15) {
-    A2_G(*v0, *v4, *v8,  *v12);
-    A2_G(*v1, *v5, *v9,  *v13);
-    A2_G(*v2, *v6, *v10, *v14);
-    A2_G(*v3, *v7, *v11, *v15);
-    A2_G(*v0, *v5, *v10, *v15);
-    A2_G(*v1, *v6, *v11, *v12);
-    A2_G(*v2, *v7, *v8,  *v13);
-    A2_G(*v3, *v4, *v9,  *v14);
-}
+#define BLAMKA_ROUND(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15) do { \
+    A2_G(v0, v4, v8,  v12); \
+    A2_G(v1, v5, v9,  v13); \
+    A2_G(v2, v6, v10, v14); \
+    A2_G(v3, v7, v11, v15); \
+    A2_G(v0, v5, v10, v15); \
+    A2_G(v1, v6, v11, v12); \
+    A2_G(v2, v7, v8,  v13); \
+    A2_G(v3, v4, v9,  v14); \
+} while (0)
 
 static void fill_block(const a2_block *prev, const a2_block *ref, a2_block *next, bool with_xor) {
     a2_block R, Z;
     for (int i = 0; i < 128; i++) R.v[i] = ref->v[i] ^ prev->v[i];
     Z = R;
 
-    /* Row-wise permutation */
+    /* Row-wise permutation (register-local to avoid pointer aliasing reloads) */
     for (int i = 0; i < 8; i++) {
         uint64_t *p = &Z.v[16 * i];
-        blamka_round(&p[0], &p[1], &p[2], &p[3], &p[4], &p[5], &p[6], &p[7],
-                     &p[8], &p[9], &p[10], &p[11], &p[12], &p[13], &p[14], &p[15]);
+        uint64_t v0 = p[0], v1 = p[1], v2 = p[2], v3 = p[3];
+        uint64_t v4 = p[4], v5 = p[5], v6 = p[6], v7 = p[7];
+        uint64_t v8 = p[8], v9 = p[9], v10 = p[10], v11 = p[11];
+        uint64_t v12 = p[12], v13 = p[13], v14 = p[14], v15 = p[15];
+        BLAMKA_ROUND(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15);
+        p[0] = v0; p[1] = v1; p[2] = v2; p[3] = v3;
+        p[4] = v4; p[5] = v5; p[6] = v6; p[7] = v7;
+        p[8] = v8; p[9] = v9; p[10] = v10; p[11] = v11;
+        p[12] = v12; p[13] = v13; p[14] = v14; p[15] = v15;
     }
     /* Column-wise permutation */
     for (int i = 0; i < 8; i++) {
         uint64_t *p = Z.v;
-        blamka_round(&p[2*i],      &p[2*i+1],   &p[2*i+16],  &p[2*i+17],
-                     &p[2*i+32],   &p[2*i+33],  &p[2*i+48],  &p[2*i+49],
-                     &p[2*i+64],   &p[2*i+65],  &p[2*i+80],  &p[2*i+81],
-                     &p[2*i+96],   &p[2*i+97],  &p[2*i+112], &p[2*i+113]);
+        uint64_t v0 = p[2*i],     v1 = p[2*i+1],   v2 = p[2*i+16],  v3 = p[2*i+17];
+        uint64_t v4 = p[2*i+32],  v5 = p[2*i+33],  v6 = p[2*i+48],  v7 = p[2*i+49];
+        uint64_t v8 = p[2*i+64],  v9 = p[2*i+65],  v10 = p[2*i+80], v11 = p[2*i+81];
+        uint64_t v12 = p[2*i+96], v13 = p[2*i+97], v14 = p[2*i+112], v15 = p[2*i+113];
+        BLAMKA_ROUND(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15);
+        p[2*i] = v0;     p[2*i+1] = v1;   p[2*i+16] = v2;  p[2*i+17] = v3;
+        p[2*i+32] = v4;  p[2*i+33] = v5;  p[2*i+48] = v6;  p[2*i+49] = v7;
+        p[2*i+64] = v8;  p[2*i+65] = v9;  p[2*i+80] = v10; p[2*i+81] = v11;
+        p[2*i+96] = v12; p[2*i+97] = v13; p[2*i+112] = v14; p[2*i+113] = v15;
     }
 
     if (with_xor) {
