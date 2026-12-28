@@ -9,6 +9,9 @@ static const uint8_t PDF_PADDING[32] = {
     0x2E,0x2E,0x00,0xB6,0xD0,0x68,0x3E,0x80,0x2F,0x0C,0xA9,0xFE,0x64,0x53,0x69,0x7A
 };
 
+/* LEGACY, READ-ONLY (post-quantum audit 2026-12, docs/pq-audit-2026-12.md).
+ * RC4 is broken. It is kept only so old password-protected PDFs can still be
+ * opened. Never call it from any code that writes or protects a file. */
 void pv_rc4(const uint8_t *key, size_t key_len, const uint8_t *in, size_t len, uint8_t *out) {
     uint8_t S[256];
     for (int i = 0; i < 256; i++) S[i] = (uint8_t)i;
@@ -129,6 +132,10 @@ bool pv_algorithm_2b(const uint8_t *pw, size_t pw_len,
         size_t k1_len = ulen * 64;
         for (int i = 0; i < 64; i++) memcpy(K1 + (size_t)i * ulen, unit, ulen);
 
+        /* AES-128 here is NOT a legacy path and NOT the file cipher. ISO 32000-2
+         * Algorithm 2.B fixes it as a mixing step of the R=6 password KDF, used
+         * both when writing and when reading AES-256 PDFs. Changing it would
+         * make our files unreadable and existing R=6 files unopenable. */
         if (!pv_aes_cbc_encrypt_nopad(K, 16, K + 16, K1, k1_len, E)) {
             ok = false;
             break;
@@ -258,7 +265,8 @@ bool pv_r6_authenticate(const uint8_t U[48], const uint8_t O[48],
     return ok;
 }
 
-/* Legacy Acrobat 9 R=5 (1-round SHA-256) */
+/* Legacy Acrobat 9 R=5 (1-round SHA-256). Weak password hashing: kept only to
+ * open old files. New files are always written as R=6. */
 bool pv_r5_authenticate(const uint8_t U[48], const uint8_t O[48],
                         const uint8_t UE[32], const uint8_t OE[32],
                         const char *password,
@@ -290,7 +298,12 @@ bool pv_r5_authenticate(const uint8_t U[48], const uint8_t O[48],
     return ok;
 }
 
-/* --- Legacy ISO 32000-1 V=1..4 (R=2, 3, 4: RC4-40, RC4-128, AES-128) --- */
+/* --- Legacy ISO 32000-1 V=1..4 (R=2, 3, 4: RC4-40, RC4-128, AES-128) ---
+ * READ-ONLY compatibility code. The PDF specification requires MD5, RC4 and
+ * AES-128 to open these old files, so they cannot be swapped for stronger
+ * algorithms. They must never be used to write a protected file. The user-side
+ * fix is to unlock the old file and save it again (AES-256 R=6 or .pdfvault).
+ * See docs/pq-audit-2026-12.md. */
 static void pad_legacy_pw(const uint8_t *pw, size_t len, uint8_t out[32]) {
     if (len > 32) len = 32;
     if (len > 0) memcpy(out, pw, len);
