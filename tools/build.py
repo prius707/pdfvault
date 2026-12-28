@@ -147,35 +147,73 @@ def build_single_file():
     return hashlib.sha256(out.encode("utf-8")).hexdigest()
 
 
+def _copy_if_changed(src, dst):
+    if os.path.exists(dst) and os.path.getsize(src) == os.path.getsize(dst):
+        if read(src, "rb") == read(dst, "rb"):
+            return False
+    shutil.copy2(src, dst)
+    return True
+
+
 def mirror_docs():
+    copied = 0
     for name in WEB_FILES:
-        shutil.copy2(os.path.join(WEB, name), os.path.join(DOCS, name))
+        if _copy_if_changed(os.path.join(WEB, name), os.path.join(DOCS, name)):
+            copied += 1
     os.makedirs(os.path.join(DOCS, "vendor"), exist_ok=True)
     for name in VENDOR_FILES:
-        shutil.copy2(os.path.join(WEB, "vendor", name), os.path.join(DOCS, "vendor", name))
+        if _copy_if_changed(os.path.join(WEB, "vendor", name), os.path.join(DOCS, "vendor", name)):
+            copied += 1
     src_fonts = os.path.join(WEB, "vendor", "standard_fonts")
     dst_fonts = os.path.join(DOCS, "vendor", "standard_fonts")
     os.makedirs(dst_fonts, exist_ok=True)
     for name in os.listdir(src_fonts):
-        shutil.copy2(os.path.join(src_fonts, name), os.path.join(dst_fonts, name))
-    open(os.path.join(DOCS, ".nojekyll"), "a").close()
-    print("[5] docs/ mirrored from web/")
+        if _copy_if_changed(os.path.join(src_fonts, name), os.path.join(dst_fonts, name)):
+            copied += 1
+    nojekyll = os.path.join(DOCS, ".nojekyll")
+    if not os.path.exists(nojekyll):
+        open(nojekyll, "a").close()
+    print("[5] docs/ mirrored from web/ (%d updated)" % copied)
+
+
+def find_zig(explicit=None):
+    if explicit:
+        return explicit
+    env_zig = os.environ.get("ZIG")
+    if env_zig and os.path.isfile(env_zig):
+        return env_zig
+    which_zig = shutil.which("zig")
+    if which_zig:
+        return which_zig
+    home = os.path.expanduser("~")
+    for cand in (
+        os.path.join(home, ".local", "bin", "zig"),
+        "/usr/local/bin/zig",
+        "/opt/zig/zig",
+    ):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return "zig"
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--zig", default=shutil.which("zig") or "zig", help="path to the zig executable")
+    ap.add_argument("--zig", default=None, help="path to the zig executable (or set ZIG env var)")
     ap.add_argument("--no-wasm", action="store_true", help="reuse the existing web/pdfvault.wasm")
+    ap.add_argument("--test", action="store_true", help="run tools/test.mjs after building")
     args = ap.parse_args()
 
     if not args.no_wasm:
-        build_wasm(args.zig)
+        build_wasm(find_zig(args.zig))
     pin_wasm_hash()
     stamp_sri()
     single_sha = build_single_file()
     mirror_docs()
     write_checksums()
     print("\nPDFVault.html sha256:", single_sha)
+    if args.test:
+        print("\n[7] running tools/test.mjs")
+        run(["node", os.path.join("tools", "test.mjs")])
 
 
 def write_checksums():
