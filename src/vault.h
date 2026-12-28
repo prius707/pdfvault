@@ -10,6 +10,14 @@
 #define PV_VAULT_DEFAULT_MEM_KIB 65536u /* 64 MiB memory-hard RAM per guess */
 #define PV_VAULT_DEFAULT_T_COST  4u     /* 4 passes */
 #define PV_VAULT_DEFAULT_LANES   1u
+/* Decrypt/inspect reject anything outside the range this app will write.
+   A crafted header must not be able to demand 512 MiB × 64 passes × 16 lanes. */
+#define PV_VAULT_MIN_MEM_KIB 65536u
+#define PV_VAULT_MAX_MEM_KIB 262144u
+#define PV_VAULT_MIN_T_COST  4u
+#define PV_VAULT_MAX_T_COST  12u
+#define PV_VAULT_MIN_LANES   1u
+#define PV_VAULT_MAX_LANES   1u
 
 typedef struct {
     uint32_t mem_kib;

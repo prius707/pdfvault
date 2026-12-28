@@ -22,6 +22,7 @@ import os
 import ssl
 import sys
 import threading
+from urllib.parse import unquote
 
 ALLOWED_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -132,7 +133,9 @@ class HardenedHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 
     def _serve(self, head_only: bool):
-        path = self.path.split("?", 1)[0]
+        path = unquote(self.path.split("?", 1)[0])
+        if "\x00" in path or "\\" in path:
+            path = ""
         entry = ALLOWED_FILES.get(path)
         if not entry and path.startswith("/vendor/standard_fonts/"):
             base = path[len("/vendor/standard_fonts/"):]

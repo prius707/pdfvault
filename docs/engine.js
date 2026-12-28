@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
 
-  const EXPECTED_WASM_SHA256 = '31c2290f336fda062f764c9e9c0f0f68b4166f6ee10384a7fdf6e1170062cfc1';
+  const EXPECTED_WASM_SHA256 = 'cace3886bc0a5a28faed892ef21b818e4c193a3916174158789b8bdfd23d3886';
   const te = new TextEncoder();
   const td = new TextDecoder('utf-8');
 
@@ -287,6 +287,10 @@
         const upw = allocStr(opts.userPassword || '', true);
         const opw = allocStr(opts.ownerPassword || '', true);
         const kb = opts.keyfileBytes && opts.keyfileBytes.length ? allocBytes(opts.keyfileBytes) : null;
+        const unlockKf = (opts.unlockKeyfileBytes && opts.unlockKeyfileBytes.length)
+          ? opts.unlockKeyfileBytes
+          : ((opts.keyfileBytes && opts.keyfileBytes.length) ? opts.keyfileBytes : null);
+        const ukb = unlockKf ? allocBytes(unlockKf) : null;
         try {
           for (const item of inputs) {
             const fb = allocBytes(item.bytes);
@@ -294,7 +298,10 @@
             const pgh = allocStr(item.pages || '', false);
             const ukh = item.unlockPassword ? allocStr(item.unlockPassword, true) : null;
             try {
-              const ok = ex.pv_inputs_add(fb.ptr, fb.len, nh.ptr, pgh.ptr, ukh ? ukh.ptr : 0);
+              const ok = ex.pv_inputs_add_ex(
+                fb.ptr, fb.len, nh.ptr, pgh.ptr, ukh ? ukh.ptr : 0,
+                ukb ? ukb.ptr : 0, ukb ? ukb.len : 0
+              );
               if (!ok) throw new Error(lastError());
             } finally {
               ex.pv_secure_free(fb.ptr, fb.len);
@@ -341,26 +348,30 @@
           freeStr(upw, true);
           freeStr(opw, true);
           if (kb) ex.pv_secure_free(kb.ptr, kb.len);
+          if (ukb) ex.pv_secure_free(ukb.ptr, ukb.len);
         }
       },
 
-      pageBoxes(fileBytes, unlockPassword) {
+      pageBoxes(fileBytes, unlockPassword, keyfileBytes) {
         const fb = allocBytes(fileBytes);
         const ph = unlockPassword ? allocStr(unlockPassword, true) : null;
+        const kb = keyfileBytes && keyfileBytes.length ? allocBytes(keyfileBytes) : null;
         try {
-          const ok = ex.pv_page_boxes(fb.ptr, fb.len, ph ? ph.ptr : 0);
+          const ok = ex.pv_page_boxes_ex(fb.ptr, fb.len, ph ? ph.ptr : 0, kb ? kb.ptr : 0, kb ? kb.len : 0);
           if (!ok) throw new Error(lastError());
           return JSON.parse(readCStr(ex.pv_json_ptr()));
         } finally {
           ex.pv_secure_free(fb.ptr, fb.len);
           freeStr(ph, true);
+          if (kb) ex.pv_secure_free(kb.ptr, kb.len);
         }
       },
 
-      applyEdits(fileBytes, unlockPassword, edits) {
+      applyEdits(fileBytes, unlockPassword, edits, keyfileBytes) {
         ex.pv_edits_reset();
         const fb = allocBytes(fileBytes);
         const ph = unlockPassword ? allocStr(unlockPassword, true) : null;
+        const kb = keyfileBytes && keyfileBytes.length ? allocBytes(keyfileBytes) : null;
         try {
           for (const ed of (edits || [])) {
             let ok = 1;
@@ -437,7 +448,7 @@
             if (!ok) throw new Error(lastError());
           }
 
-          const ok = ex.pv_apply_edits(fb.ptr, fb.len, ph ? ph.ptr : 0);
+          const ok = ex.pv_apply_edits_ex(fb.ptr, fb.len, ph ? ph.ptr : 0, kb ? kb.ptr : 0, kb ? kb.len : 0);
           if (!ok) throw new Error(lastError());
           const info = JSON.parse(readCStr(ex.pv_json_ptr()));
           const bytes = takeOutputBytes();
@@ -446,6 +457,7 @@
           ex.pv_edits_reset();
           ex.pv_secure_free(fb.ptr, fb.len);
           freeStr(ph, true);
+          if (kb) ex.pv_secure_free(kb.ptr, kb.len);
         }
       }
     });
@@ -484,18 +496,34 @@
       }));
       const opts = Object.assign({}, msg.opts || {});
       if (opts.keyfileBytes) opts.keyfileBytes = new Uint8Array(opts.keyfileBytes);
+      if (opts.unlockKeyfileBytes) opts.unlockKeyfileBytes = new Uint8Array(opts.unlockKeyfileBytes);
       const res = eng.combineAndEncrypt(inputs, opts);
       return { result: { info: res.info, bytes: res.bytes.buffer }, transfer: [res.bytes.buffer] };
     }
     if (cmd === 'pageBoxes') {
-      return { result: eng.pageBoxes(new Uint8Array(msg.bytes), msg.unlockPassword || '') };
+      const kf = msg.keyfileBytes ? new Uint8Array(msg.keyfileBytes) : null;
+      return { result: eng.pageBoxes(new Uint8Array(msg.bytes), msg.unlockPassword || '', kf) };
     }
     if (cmd === 'applyEdits') {
-      const res = eng.applyEdits(new Uint8Array(msg.bytes), msg.unlockPassword || '', msg.edits || []);
+      const kf = msg.keyfileBytes ? new Uint8Array(msg.keyfileBytes) : null;
+      const res = eng.applyEdits(new Uint8Array(msg.bytes), msg.unlockPassword || '', msg.edits || [], kf);
       return { result: { info: res.info, bytes: res.bytes.buffer }, transfer: [res.bytes.buffer] };
     }
     throw new Error('Unknown command: ' + cmd);
   }
 
-  root.PDFVaultEngine = Object.freeze({ createEngine, compileVerified, dispatchCommand, EXPECTED_WASM_SHA256 });
+  function sanitizeDownloadName(name, fallback) {
+    let s = String(name == null ? '' : name).replace(/\\/g, '/');
+    const slash = s.lastIndexOf('/');
+    if (slash >= 0) s = s.slice(slash + 1);
+    s = s.replace(/[\u0000-\u001f\u007f]/g, '');
+    s = s.replace(/^\.+/, '');
+    s = s.replace(/[<>:"|?*]/g, '_');
+    s = s.trim();
+    if (!s || s === '.' || s === '..') s = fallback || 'document';
+    if (s.length > 180) s = s.slice(0, 180);
+    return s;
+  }
+
+  root.PDFVaultEngine = Object.freeze({ createEngine, compileVerified, dispatchCommand, EXPECTED_WASM_SHA256, sanitizeDownloadName });
 })(typeof self !== 'undefined' ? self : globalThis);
