@@ -5,7 +5,7 @@
   /* GitHub Pages cannot send frame-ancestors; refuse to run framed so a parent page
      cannot overlay the password UI. */
   try {
-    if (window.top !== window.self) {
+    if (window.top && window.top !== window.self) {
       document.documentElement.textContent = 'PDFVault cannot run inside another page.';
       return;
     }
