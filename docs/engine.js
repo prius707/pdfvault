@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
 
-  const EXPECTED_WASM_SHA256 = '312455512a4210228c9b9e33eec8dcd347d8126d302210c91c4d4727db80fcbc';
+  const EXPECTED_WASM_SHA256 = 'e8c6acc9f857a79ab6c3822e84d094236ef2c18bb0fd7b4329f2fc1879210429';
   const te = new TextEncoder();
   const td = new TextDecoder('utf-8');
 
