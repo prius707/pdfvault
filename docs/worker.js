@@ -14,19 +14,30 @@ function reply(msg, transfer) {
   self.postMessage(msg, transfer || []);
 }
 
+/* A request that fails to deserialize never reaches onmessage, so its id is unknown:
+   tell the app so it can fail the waiting call instead of hanging. */
+self.onmessageerror = function () {
+  self.postMessage({ messageError: true });
+};
+
 self.onmessage = async function (ev) {
   const msg = ev.data || {};
   const id = msg.id;
 
   try {
     if (msg.cmd === 'init') {
-      let bytes = msg.wasmBytes;
-      if (!bytes) {
-        const resp = await fetch('./pdfvault.wasm', { credentials: 'omit', cache: 'no-store' });
-        if (!resp.ok) throw new Error('Failed to load pdfvault.wasm (HTTP ' + resp.status + ')');
-        bytes = await resp.arrayBuffer();
+      let eng;
+      if (msg.wasmModule && msg.wasmSha256) {
+        eng = self.PDFVaultEngine.createEngine(msg.wasmModule, msg.wasmSha256);
+      } else {
+        let bytes = msg.wasmBytes;
+        if (!bytes) {
+          const resp = await fetch('./pdfvault.wasm', { credentials: 'omit', cache: 'no-store' });
+          if (!resp.ok) throw new Error('Failed to load pdfvault.wasm (HTTP ' + resp.status + ')');
+          bytes = await resp.arrayBuffer();
+        }
+        eng = self.PDFVaultEngine.createEngine(bytes);
       }
-      const eng = self.PDFVaultEngine.createEngine(bytes);
       await eng.init();
       engine = eng; /* only publish a fully initialized engine */
       const presets = engine.getPresets();
