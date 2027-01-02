@@ -5,7 +5,8 @@
 import fs from 'fs';
 import path from 'path';
 import vm from 'vm';
-import { webcrypto } from 'crypto';
+import zlib from 'zlib';
+import crypto, { webcrypto } from 'crypto';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import http from 'http';
@@ -139,6 +140,10 @@ async function main() {
   check('sanitize strips windows paths', sandbox.PDFVaultEngine.sanitizeDownloadName('..\\..\\secret.pdf') === 'secret.pdf');
   check('sanitize rejects empty', sandbox.PDFVaultEngine.sanitizeDownloadName('...') === 'document');
   check('sanitize keeps normal names', sandbox.PDFVaultEngine.sanitizeDownloadName('invoice.pdf') === 'invoice.pdf');
+  check('sanitize strips trailing dots/spaces', sandbox.PDFVaultEngine.sanitizeDownloadName('report.pdf... ') === 'report.pdf');
+  check('sanitize prefixes windows reserved names',
+    sandbox.PDFVaultEngine.sanitizeDownloadName('CON.pdf') === '_CON.pdf' &&
+    sandbox.PDFVaultEngine.sanitizeDownloadName('nul') === '_nul');
 
   console.log('\nPassword / encryption');
   const enc = encrypt(eng, pdf, pw, null);
@@ -182,6 +187,96 @@ async function main() {
   check('keyfile-only PDF rejects empty unlock', threw);
   const kfOnlyOpen = eng.decrypt(kfOnly.bytes, '', kf);
   check('keyfile-only PDF opens with keyfile', kfOnlyOpen.bytes.length > 20);
+  /* Per-file unlockKeyfileBytes: combine two files protected with different keyfiles */
+  const kf2 = eng.generateKeyfile(32);
+  const encKfA = encrypt(eng, pdf, pw, kf);
+  const encKfB = encrypt(eng, pdf, pw, kf2);
+  const combinedPerFileKf = eng.combineAndEncrypt(
+    [
+      { bytes: encKfA.bytes, name: 'a.pdf', pages: '', unlockPassword: pw, unlockKeyfileBytes: kf },
+      { bytes: encKfB.bytes, name: 'b.pdf', pages: '', unlockPassword: pw, unlockKeyfileBytes: kf2 },
+    ],
+    {
+      userPassword: 'combined-strong-password-99', ownerPassword: '',
+      keyfileBytes: null, unlockKeyfileBytes: null,
+      stripMetadata: true, sanitizeActive: true, addBookmarks: false, deduplicateStreams: true,
+      allowUnencrypted: false, vaultMode: false, vaultMemKib: 65536, vaultTCost: 4, perms: defaultPerms,
+    }
+  );
+  check('combine 2 PDFs with distinct per-file keyfiles', combinedPerFileKf.info.total_pages === 2);
+
+  /* Empty-user-password (permissions-only) PDF (R=2 RC4-40 with user_pw="" and owner_pw="owner"):
+     must auto-open across inspect, pageBoxes, applyEdits, combine, and decrypt */
+  const permOnlyPdf = (() => {
+    const PAD = Buffer.from([
+      0x28,0xbf,0x4e,0x5e,0x4e,0x75,0x8a,0x41,0x64,0x00,0x4e,0x56,0xff,0xfa,0x01,0x08,
+      0x2e,0x2e,0x00,0xb6,0xd0,0x68,0x3e,0x80,0x2f,0x0c,0xa9,0xfe,0x64,0x53,0x69,0x7a,
+    ]);
+    const rc4 = (key, data) => {
+      const S = Uint8Array.from({ length: 256 }, (_, i) => i);
+      let j = 0;
+      for (let i = 0; i < 256; i++) {
+        j = (j + S[i] + key[i % key.length]) & 255;
+        [S[i], S[j]] = [S[j], S[i]];
+      }
+      const out = Buffer.alloc(data.length);
+      let a = 0, b = 0;
+      for (let k = 0; k < data.length; k++) {
+        a = (a + 1) & 255; b = (b + S[a]) & 255;
+        [S[a], S[b]] = [S[b], S[a]];
+        out[k] = data[k] ^ S[(S[a] + S[b]) & 255];
+      }
+      return out;
+    };
+    const ownerPad = Buffer.concat([Buffer.from('owner'), PAD]).subarray(0, 32);
+    const oKey = crypto.createHash('md5').update(ownerPad).digest().subarray(0, 5);
+    const O = rc4(oKey, PAD);
+    const P = -44; /* view-only limits */
+    const pBuf = Buffer.alloc(4);
+    pBuf.writeInt32LE(P, 0);
+    const id0 = Buffer.from('0123456789abcdef', 'latin1');
+    const fileKey = crypto.createHash('md5').update(Buffer.concat([PAD, O, pBuf, id0])).digest().subarray(0, 5);
+    const U = rc4(fileKey, PAD);
+    const objKey4 = crypto.createHash('md5').update(Buffer.concat([fileKey, Buffer.from([4, 0, 0, 0, 0])])).digest().subarray(0, 10);
+    const encStream = rc4(objKey4, Buffer.from('BT /F1 12 Tf 72 720 Td (LimitsOnly) Tj ET', 'latin1'));
+    const parts = [];
+    let off = 0;
+    const offs = [0];
+    const push = (b) => { const buf = Buffer.isBuffer(b) ? b : Buffer.from(b, 'latin1'); parts.push(buf); off += buf.length; };
+    const obj = (n, s) => { offs[n] = off; push(`${n} 0 obj\n${s}\nendobj\n`); };
+    push('%PDF-1.4\n');
+    obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+    obj(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+    obj(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>');
+    offs[4] = off;
+    push(`4 0 obj\n<< /Length ${encStream.length} >>\nstream\n`);
+    push(encStream);
+    push('\nendstream\nendobj\n');
+    obj(5, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+    obj(6, `<< /Filter /Standard /V 1 /R 2 /P ${P} /O <${O.toString('hex')}> /U <${U.toString('hex')}> >>`);
+    const xref = off;
+    push('xref\n0 7\n0000000000 65535 f \n');
+    for (let i = 1; i <= 6; i++) push(String(offs[i]).padStart(10, '0') + ' 00000 n \n');
+    push(`trailer\n<< /Size 7 /Root 1 0 R /Encrypt 6 0 R /ID [<${id0.toString('hex')}> <${id0.toString('hex')}>] >>\nstartxref\n${xref}\n%%EOF\n`);
+    return new Uint8Array(Buffer.concat(parts));
+  })();
+  const poRep = eng.inspect(permOnlyPdf, '', null);
+  check('permissions-only PDF detected as open_without_password=true',
+    poRep.encrypted === true && poRep.open_without_password === true && poRep.page_count === 1);
+  check('permissions-only PDF pageBoxes opens without password', eng.pageBoxes(permOnlyPdf, '').length === 1);
+  check('permissions-only PDF combine succeeds without password',
+    encrypt(eng, permOnlyPdf, pw, null).info.total_pages === 1);
+  check('permissions-only PDF decrypt succeeds with empty password',
+    eng.decrypt(permOnlyPdf, '', null).bytes[0] === 0x25);
+  check('password-protected PDF reports open_without_password=false',
+    eng.inspect(enc.bytes, '', null).open_without_password === false);
+  threw = false;
+  try { encrypt(eng, pdf, pw, new Uint8Array(1024 * 1024 + 1)); } catch (_) { threw = true; }
+  check('oversized keyfile rejected in combine', threw);
+  const dragonPhrase = 'Dragon-River-Mango-Velvet-Copper-Lantern-Summit-Quartz-42!';
+  const dpAnalysis = eng.analyzePassword(dragonPhrase);
+  check('BIP-39 passphrase starting with Dragon not penalized as common root',
+    dpAnalysis.effective_bits >= 90 && !String(dpAnalysis.warnings || '').includes('common root'));
 
   console.log('\nVault tamper / DoS params');
   const v = encrypt(eng, pdf, pw, null, { vaultMode: true });
@@ -229,6 +324,59 @@ async function main() {
     fontId: 0, fontSize: 12, rgb: 0, text: 'Signed',
   }]);
   check('plain stamp works', stamped.bytes.length > pdf.length / 2);
+
+  /* Crafted /DecodeParms predictor overflow must fail fast, not overflow or OOM */
+  const zPayload = zlib.deflateSync(Buffer.from([0, 1, 2, 3, 4, 5, 6, 7]));
+  const xrefBad = Buffer.concat([
+    Buffer.from('%PDF-1.5\n1 0 obj\n<< /Type /XRef /Size 2 /W [1 2 1] /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 1000000000 /Colors 4 /BitsPerComponent 8 >> /Length ' + zPayload.length + ' >>\nstream\n', 'latin1'),
+    zPayload,
+    Buffer.from('\nendstream\nendobj\nstartxref\n9\n%%EOF\n', 'latin1'),
+  ]);
+  const tPred = Date.now();
+  threw = false;
+  try { eng.inspect(new Uint8Array(xrefBad), '', null); } catch (_) { threw = true; }
+  check('predictor overflow rejected quickly', threw && (Date.now() - tPred) < 500);
+
+  /* Flattening (redacting) a page with inherited /Rotate 90 must stay upright (rot=0)
+     and strip catalog /Metadata, /PieceInfo, and trailer /Info */
+  const rotPdfBody = (() => {
+    const objs = [
+      '1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /PieceInfo << /App (SecretAppData) >> >>\nendobj\n',
+      '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /Rotate 90 >>\nendobj\n',
+      '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n',
+      '4 0 obj\n<< /Type /Metadata /Subtype /XML /Length 19 >>\nstream\n<x>SecretXMPMeta</x>\nendstream\nendobj\n',
+      '5 0 obj\n<< /Author (SecretAuthorName) >>\nendobj\n',
+    ];
+    let body = '%PDF-1.4\n';
+    const offs = [0];
+    for (const o of objs) { offs.push(body.length); body += o; }
+    const xref = body.length;
+    body += 'xref\n0 6\n0000000000 65535 f \n';
+    for (let i = 1; i <= 5; i++) body += String(offs[i]).padStart(10, '0') + ' 00000 n \n';
+    body += `trailer\n<< /Size 6 /Root 1 0 R /Info 5 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    return new TextEncoder().encode(body);
+  })();
+  const flatRot = eng.applyEdits(rotPdfBody, '', [{
+    kind: 'flatten', pageIndex: 0, imgW: 2, imgH: 2, rgbData: new Uint8Array(12), flateCompressed: false,
+  }]);
+  const flatBoxes = eng.pageBoxes(flatRot.bytes, '');
+  const flatText = Buffer.from(flatRot.bytes).toString('latin1');
+  check('flattened page overrides inherited /Rotate',
+    flatBoxes.length === 1 && flatBoxes[0].rot === 0 && flatBoxes[0].w === 792 && flatBoxes[0].h === 612);
+  check('flattened redaction strips /Info, /Metadata, /PieceInfo',
+    !flatText.includes('SecretAuthorName') && !flatText.includes('SecretXMPMeta') && !flatText.includes('SecretAppData'));
+
+  /* NaN / Infinity edit coordinates must not emit invalid PDF tokens */
+  const nanStamped = eng.applyEdits(pdf, '', [{
+    kind: 'rect', pageIndex: 0, x: NaN, y: Infinity, w: 50, h: 50, rgb: 0,
+  }]);
+  const nanText = Buffer.from(nanStamped.bytes).toString('latin1');
+  check('non-finite edit coords do not corrupt PDF stream', !/\bnan\b|\binf\b/i.test(nanText));
+
+  /* Trailing garbage in page range must be rejected */
+  threw = false;
+  try { encrypt(eng, pdf, pw, null, { pages: '1abc' }); } catch (_) { threw = true; }
+  check('page range rejects trailing garbage', threw);
 
   console.log('\nLocal server headers / path safety');
   await withServer(async (port) => {

@@ -46,6 +46,10 @@ bool pv_vault_encrypt(const uint8_t *plain, size_t plain_len, const char *passwo
     if (t_cost > PV_VAULT_MAX_T_COST) t_cost = PV_VAULT_MAX_T_COST;
     lanes = PV_VAULT_DEFAULT_LANES;
 
+    if (plain_len > SIZE_MAX - PV_VAULT_HEADER_LEN - PV_VAULT_TAG_LEN) {
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "Input is too large.");
+        return false;
+    }
     size_t total = PV_VAULT_HEADER_LEN + plain_len + PV_VAULT_TAG_LEN;
     uint8_t *buf = (uint8_t *)malloc(total);
     if (!buf) {
@@ -171,9 +175,9 @@ bool pv_vault_inspect(const uint8_t *vault, size_t vault_len, const char *test_p
         if (pv_vault_decrypt(vault, vault_len, test_password, &plain, &plen, dummy, sizeof(dummy))) {
             pv_secure_zero(plain, plen);
             free(plain);
-            strcpy(out->password_status, "VALID (GCM auth tag verified)");
+            snprintf(out->password_status, sizeof(out->password_status), "VALID (GCM auth tag verified)");
         } else {
-            strcpy(out->password_status, "INCORRECT PASSWORD / TAMPERED");
+            snprintf(out->password_status, sizeof(out->password_status), "INCORRECT PASSWORD / TAMPERED");
         }
     }
     return true;

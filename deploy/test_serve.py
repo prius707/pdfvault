@@ -109,6 +109,27 @@ class ServeGzipTest(unittest.TestCase):
         self.assertIsNone(resp.getheader("Content-Encoding"))
         self.assertEqual(body, self.BODY)
 
+    def test_symlink_escape_blocked(self):
+        fonts_dir = os.path.join(self.tmp.name, "vendor", "standard_fonts")
+        os.makedirs(fonts_dir, exist_ok=True)
+        outside = tempfile.NamedTemporaryFile(suffix=".ttf", delete=False)
+        outside.write(b"secret-outside-file")
+        outside.close()
+        link = os.path.join(fonts_dir, "escape.ttf")
+        try:
+            os.symlink(outside.name, link)
+            conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=5)
+            conn.request("GET", "/vendor/standard_fonts/escape.ttf")
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            self.assertEqual(resp.status, 404)
+        finally:
+            if os.path.lexists(link):
+                os.unlink(link)
+            if os.path.exists(outside.name):
+                os.unlink(outside.name)
+
 
 if __name__ == "__main__":
     unittest.main()

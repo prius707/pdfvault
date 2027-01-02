@@ -75,17 +75,17 @@ bool pv_aes_cbc_decrypt_iv_pad(const uint8_t *key, size_t key_len,
         return false;
     }
     uint8_t pad = plain[body_len - 1];
-    if (pad < 1 || pad > 16 || pad > body_len) {
+    unsigned bad = (pad < 1 || pad > 16 || pad > body_len) ? 1u : 0u;
+    size_t check_len = body_len < 16 ? body_len : 16;
+    for (size_t i = 0; i < check_len; i++) {
+        uint8_t b = plain[body_len - 1 - i];
+        unsigned in_pad = (i < (size_t)pad) ? 1u : 0u;
+        bad |= in_pad & (unsigned)(b ^ pad);
+    }
+    if (bad != 0) {
         pv_secure_zero(plain, body_len);
         free(plain);
         return false;
-    }
-    for (size_t i = body_len - pad; i < body_len; i++) {
-        if (plain[i] != pad) {
-            pv_secure_zero(plain, body_len);
-            free(plain);
-            return false;
-        }
     }
     *out = plain;
     *out_len = body_len - pad;
@@ -119,8 +119,8 @@ bool pv_algorithm_2b(const uint8_t *pw, size_t pw_len,
     if (!K1 || !E) { free(K1); free(E); pv_secure_zero(K, sizeof(K)); return false; }
 
     bool ok = true;
+    uint8_t unit[127 + 64 + 48];
     for (int round = 1; ; round++) {
-        uint8_t unit[127 + 64 + 48];
         size_t ulen = 0;
         if (pw_len > 0) { memcpy(unit, pw, pw_len); ulen += pw_len; }
         memcpy(unit + ulen, K, K_len); ulen += K_len;
@@ -150,6 +150,7 @@ bool pv_algorithm_2b(const uint8_t *pw, size_t pw_len,
     }
 
     if (ok) memcpy(out32, K, 32);
+    pv_secure_zero(unit, sizeof(unit));
     pv_secure_zero(K, sizeof(K));
     pv_secure_zero(K1, max_k1);
     pv_secure_zero(E, max_k1);
@@ -294,6 +295,7 @@ bool pv_r5_authenticate(const uint8_t U[48], const uint8_t O[48],
     if (ok && out_role) *out_role = role;
     pv_secure_zero(pw, sizeof(pw));
     pv_secure_zero(buf, sizeof(buf));
+    pv_secure_zero(check, sizeof(check));
     pv_secure_zero(key, sizeof(key));
     return ok;
 }
@@ -351,7 +353,9 @@ static bool verify_legacy_user_key(int R, int key_len_bytes,
     if (R == 2) {
         uint8_t u_calc[32];
         pv_rc4(key, (size_t)key_len_bytes, PDF_PADDING, 32, u_calc);
-        return pv_ct_equal(u_calc, U, 32);
+        bool eq = pv_ct_equal(u_calc, U, 32);
+        pv_secure_zero(u_calc, sizeof(u_calc));
+        return eq;
     }
     size_t mlen = 32 + id0_len;
     uint8_t *mbuf = (uint8_t *)malloc(mlen);
@@ -368,8 +372,12 @@ static bool verify_legacy_user_key(int R, int key_len_bytes,
         uint8_t k2[16];
         for (int j = 0; j < key_len_bytes; j++) k2[j] = (uint8_t)(key[j] ^ i);
         pv_rc4(k2, (size_t)key_len_bytes, cur, 16, cur);
+        pv_secure_zero(k2, sizeof(k2));
     }
-    return pv_ct_equal(cur, U, 16);
+    bool eq = pv_ct_equal(cur, U, 16);
+    pv_secure_zero(h, sizeof(h));
+    pv_secure_zero(cur, sizeof(cur));
+    return eq;
 }
 
 bool pv_legacy_authenticate(int R, int key_len_bytes, bool encrypt_metadata,
@@ -379,6 +387,7 @@ bool pv_legacy_authenticate(int R, int key_len_bytes, bool encrypt_metadata,
                             const char *password,
                             uint8_t out_key[16], const char **out_role) {
     if (O_len < 32 || U_len < 32 || key_len_bytes < 5 || key_len_bytes > 16) return false;
+    if (!password) password = "";
     uint8_t padded[32];
     pad_legacy_pw((const uint8_t *)password, strlen(password), padded);
 
@@ -405,10 +414,12 @@ bool pv_legacy_authenticate(int R, int key_len_bytes, bool encrypt_metadata,
             uint8_t k2[16];
             for (int j = 0; j < key_len_bytes; j++) k2[j] = (uint8_t)(ohash[j] ^ i);
             pv_rc4(k2, (size_t)key_len_bytes, dec_u, 32, dec_u);
+            pv_secure_zero(k2, sizeof(k2));
         }
     }
     bool ok = compute_legacy_key(R, key_len_bytes, encrypt_metadata, P, id0, id0_len, O, dec_u, out_key) &&
               verify_legacy_user_key(R, key_len_bytes, id0, id0_len, U, out_key);
+    if (!ok) pv_secure_zero(out_key, 16);
     pv_secure_zero(padded, sizeof(padded));
     pv_secure_zero(ohash, sizeof(ohash));
     pv_secure_zero(dec_u, sizeof(dec_u));

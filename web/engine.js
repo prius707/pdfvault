@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
 
-  const EXPECTED_WASM_SHA256 = 'cace3886bc0a5a28faed892ef21b818e4c193a3916174158789b8bdfd23d3886';
+  const EXPECTED_WASM_SHA256 = 'd949efa00c099285a39b28a77a2b934e1fb9c249511d8b58dc1f7b2ba33dcbee';
   const te = new TextEncoder();
   const td = new TextDecoder('utf-8');
 
@@ -124,12 +124,16 @@
     function allocStr(str, normalizeNfkc) {
       const s = str ? (normalizeNfkc ? String(str).normalize('NFKC') : String(str)) : '';
       const bytes = te.encode(s);
-      const ptr = ex.pv_alloc(bytes.length + 1);
-      if (!ptr) throw new Error('WASM out of memory allocating string');
-      const u8 = memU8();
-      u8.set(bytes, ptr);
-      u8[ptr + bytes.length] = 0;
-      return { ptr, len: bytes.length + 1 };
+      try {
+        const ptr = ex.pv_alloc(bytes.length + 1);
+        if (!ptr) throw new Error('WASM out of memory allocating string');
+        const u8 = memU8();
+        u8.set(bytes, ptr);
+        u8[ptr + bytes.length] = 0;
+        return { ptr, len: bytes.length + 1 };
+      } finally {
+        bytes.fill(0);
+      }
     }
 
     function freeStr(handle, sensitive) {
@@ -251,32 +255,34 @@
       },
 
       inspect(fileBytes, testPassword, keyfileBytes) {
-        const fb = allocBytes(fileBytes);
-        const ph = testPassword ? allocStr(testPassword, true) : null;
-        const kb = keyfileBytes && keyfileBytes.length ? allocBytes(keyfileBytes) : null;
+        let fb = null, ph = null, kb = null;
         try {
+          fb = allocBytes(fileBytes);
+          ph = testPassword ? allocStr(testPassword, true) : null;
+          kb = keyfileBytes && keyfileBytes.length ? allocBytes(keyfileBytes) : null;
           const ok = ex.pv_inspect_ex(fb.ptr, fb.len, ph ? ph.ptr : 0, kb ? kb.ptr : 0, kb ? kb.len : 0);
           if (!ok) throw new Error(lastError());
           return JSON.parse(readCStr(ex.pv_json_ptr()));
         } finally {
-          ex.pv_secure_free(fb.ptr, fb.len);
+          if (fb) ex.pv_secure_free(fb.ptr, fb.len);
           freeStr(ph, true);
           if (kb) ex.pv_secure_free(kb.ptr, kb.len);
         }
       },
 
       decrypt(fileBytes, password, keyfileBytes) {
-        const fb = allocBytes(fileBytes);
-        const ph = allocStr(password || '', true);
-        const kb = keyfileBytes && keyfileBytes.length ? allocBytes(keyfileBytes) : null;
+        let fb = null, ph = null, kb = null;
         try {
+          fb = allocBytes(fileBytes);
+          ph = allocStr(password || '', true);
+          kb = keyfileBytes && keyfileBytes.length ? allocBytes(keyfileBytes) : null;
           const ok = ex.pv_decrypt_ex(fb.ptr, fb.len, ph.ptr, kb ? kb.ptr : 0, kb ? kb.len : 0);
           if (!ok) throw new Error(lastError());
           const info = JSON.parse(readCStr(ex.pv_json_ptr()));
           const bytes = takeOutputBytes();
           return { info, bytes };
         } finally {
-          ex.pv_secure_free(fb.ptr, fb.len);
+          if (fb) ex.pv_secure_free(fb.ptr, fb.len);
           freeStr(ph, true);
           if (kb) ex.pv_secure_free(kb.ptr, kb.len);
         }
@@ -284,30 +290,38 @@
 
       combineAndEncrypt(inputs, opts) {
         ex.pv_inputs_reset();
-        const upw = allocStr(opts.userPassword || '', true);
-        const opw = allocStr(opts.ownerPassword || '', true);
-        const kb = opts.keyfileBytes && opts.keyfileBytes.length ? allocBytes(opts.keyfileBytes) : null;
-        const unlockKf = (opts.unlockKeyfileBytes && opts.unlockKeyfileBytes.length)
-          ? opts.unlockKeyfileBytes
-          : ((opts.keyfileBytes && opts.keyfileBytes.length) ? opts.keyfileBytes : null);
-        const ukb = unlockKf ? allocBytes(unlockKf) : null;
+        let upw = null, opw = null, kb = null, ukb = null;
         try {
+          upw = allocStr(opts.userPassword || '', true);
+          opw = allocStr(opts.ownerPassword || '', true);
+          kb = opts.keyfileBytes && opts.keyfileBytes.length ? allocBytes(opts.keyfileBytes) : null;
+          const unlockKf = (opts.unlockKeyfileBytes && opts.unlockKeyfileBytes.length)
+            ? opts.unlockKeyfileBytes
+            : ((opts.keyfileBytes && opts.keyfileBytes.length) ? opts.keyfileBytes : null);
+          ukb = unlockKf ? allocBytes(unlockKf) : null;
+
           for (const item of inputs) {
-            const fb = allocBytes(item.bytes);
-            const nh = allocStr(item.name || 'document.pdf', false);
-            const pgh = allocStr(item.pages || '', false);
-            const ukh = item.unlockPassword ? allocStr(item.unlockPassword, true) : null;
+            let fb = null, nh = null, pgh = null, ukh = null, itemUkb = null;
             try {
+              fb = allocBytes(item.bytes);
+              nh = allocStr(item.name || 'document.pdf', false);
+              pgh = allocStr(item.pages || '', false);
+              ukh = item.unlockPassword ? allocStr(item.unlockPassword, true) : null;
+              itemUkb = item.unlockKeyfileBytes && item.unlockKeyfileBytes.length
+                ? allocBytes(item.unlockKeyfileBytes)
+                : null;
+              const useUkb = itemUkb || ukb;
               const ok = ex.pv_inputs_add_ex(
                 fb.ptr, fb.len, nh.ptr, pgh.ptr, ukh ? ukh.ptr : 0,
-                ukb ? ukb.ptr : 0, ukb ? ukb.len : 0
+                useUkb ? useUkb.ptr : 0, useUkb ? useUkb.len : 0
               );
               if (!ok) throw new Error(lastError());
             } finally {
-              ex.pv_secure_free(fb.ptr, fb.len);
+              if (fb) ex.pv_secure_free(fb.ptr, fb.len);
               freeStr(nh, false);
               freeStr(pgh, false);
               freeStr(ukh, true);
+              if (itemUkb) ex.pv_secure_free(itemUkb.ptr, itemUkb.len);
             }
           }
 
@@ -353,15 +367,16 @@
       },
 
       pageBoxes(fileBytes, unlockPassword, keyfileBytes) {
-        const fb = allocBytes(fileBytes);
-        const ph = unlockPassword ? allocStr(unlockPassword, true) : null;
-        const kb = keyfileBytes && keyfileBytes.length ? allocBytes(keyfileBytes) : null;
+        let fb = null, ph = null, kb = null;
         try {
+          fb = allocBytes(fileBytes);
+          ph = unlockPassword ? allocStr(unlockPassword, true) : null;
+          kb = keyfileBytes && keyfileBytes.length ? allocBytes(keyfileBytes) : null;
           const ok = ex.pv_page_boxes_ex(fb.ptr, fb.len, ph ? ph.ptr : 0, kb ? kb.ptr : 0, kb ? kb.len : 0);
           if (!ok) throw new Error(lastError());
           return JSON.parse(readCStr(ex.pv_json_ptr()));
         } finally {
-          ex.pv_secure_free(fb.ptr, fb.len);
+          if (fb) ex.pv_secure_free(fb.ptr, fb.len);
           freeStr(ph, true);
           if (kb) ex.pv_secure_free(kb.ptr, kb.len);
         }
@@ -369,10 +384,11 @@
 
       applyEdits(fileBytes, unlockPassword, edits, keyfileBytes) {
         ex.pv_edits_reset();
-        const fb = allocBytes(fileBytes);
-        const ph = unlockPassword ? allocStr(unlockPassword, true) : null;
-        const kb = keyfileBytes && keyfileBytes.length ? allocBytes(keyfileBytes) : null;
+        let fb = null, ph = null, kb = null;
         try {
+          fb = allocBytes(fileBytes);
+          ph = unlockPassword ? allocStr(unlockPassword, true) : null;
+          kb = keyfileBytes && keyfileBytes.length ? allocBytes(keyfileBytes) : null;
           for (const ed of (edits || [])) {
             let ok = 1;
             if (ed.kind === 'text') {
@@ -408,9 +424,10 @@
                 ex.pv_secure_free(pb.ptr, pb.len);
               }
             } else if (ed.kind === 'image') {
-              const rb = allocBytes(ed.rgbData);
-              const ab = ed.alphaData && ed.alphaData.length ? allocBytes(ed.alphaData) : null;
+              let rb = null, ab = null;
               try {
+                rb = allocBytes(ed.rgbData);
+                ab = ed.alphaData && ed.alphaData.length ? allocBytes(ed.alphaData) : null;
                 ok = ex.pv_edits_add_image(
                   ed.pageIndex | 0,
                   +ed.x, +ed.y, +ed.w, +ed.h,
@@ -420,7 +437,7 @@
                   ed.flateCompressed ? 1 : 0
                 );
               } finally {
-                ex.pv_secure_free(rb.ptr, rb.len);
+                if (rb) ex.pv_secure_free(rb.ptr, rb.len);
                 if (ab) ex.pv_secure_free(ab.ptr, ab.len);
               }
             } else if (ed.kind === 'flatten') {
@@ -455,7 +472,7 @@
           return { info, bytes };
         } finally {
           ex.pv_edits_reset();
-          ex.pv_secure_free(fb.ptr, fb.len);
+          if (fb) ex.pv_secure_free(fb.ptr, fb.len);
           freeStr(ph, true);
           if (kb) ex.pv_secure_free(kb.ptr, kb.len);
         }
@@ -492,7 +509,8 @@
         bytes: new Uint8Array(it.bytes),
         name: it.name,
         pages: it.pages,
-        unlockPassword: it.unlockPassword
+        unlockPassword: it.unlockPassword,
+        unlockKeyfileBytes: it.unlockKeyfileBytes ? new Uint8Array(it.unlockKeyfileBytes) : null
       }));
       const opts = Object.assign({}, msg.opts || {});
       if (opts.keyfileBytes) opts.keyfileBytes = new Uint8Array(opts.keyfileBytes);
@@ -519,8 +537,10 @@
     s = s.replace(/[\u0000-\u001f\u007f]/g, '');
     s = s.replace(/^\.+/, '');
     s = s.replace(/[<>:"|?*]/g, '_');
+    s = s.replace(/[. ]+$/, '');
     s = s.trim();
     if (!s || s === '.' || s === '..') s = fallback || 'document';
+    if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)/i.test(s)) s = '_' + s;
     if (s.length > 180) s = s.slice(0, 180);
     return s;
   }

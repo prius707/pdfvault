@@ -3,6 +3,26 @@
 What changed, newest first. Dates are when it went live on https://pdf.prius.observer.
 How to install or rebuild: see [INSTALL.md](INSTALL.md).
 
+## 2027-01-02
+
+### Added
+- **Per-file unlock key files in Combine & Protect:** each encrypted file in the queue can now attach its own unlock key file, separate from the output's 2-step key file.
+- **Permissions-only PDFs (empty open password):** Check, Combine & Protect, Sign & Edit, and Unlock now detect and open PDFs that only set print/copy limits without requiring a password.
+- **Constant-time AES & GHASH:** replaced table-lookup AES and GHASH with a tableless bitsliced AES (2-block parallel) and branchless carryless-multiply GHASH, verified against NIST FIPS 197 and SP 800-38D vectors.
+- **C fuzz harness, NIST crypto vector checks, unified test runner (`tools/run_all_tests.py`), and GitHub Actions CI.**
+
+### Improved
+- **Faster 2-step unlocks:** unlocking a keyfile-protected PDF or `.pdfvault` now tries the keyfile-derived key first instead of running Argon2id / Algorithm 2.B twice.
+- **Sign & Edit undo:** typing text, changing font size, and arrow-key nudging now group cleanly into undo snapshots.
+- **Lower peak RAM & cleaner worker memory:** temporary redaction and non-Latin text images are transferred zero-copy to the Web Worker, and the worker wipes cloned input buffers immediately after each job.
+- **Stronger Black out (redaction):** flattening a redacted page now also drops document `/Info`, catalog XMP `/Metadata`, `/PieceInfo`, and `/Threads`.
+
+### Fixed
+- **Security & parser hardening:** fixed a signed integer overflow and allocation DoS in Flate predictor unfiltering (`/DecodeParms`), enforced the 1 MiB key file cap in `combine`, capped compressed edit image buffers, guarded non-finite edit coordinates, and blocked symlink escapes plus mismatched `--cert`/`--key` flags in `deploy/serve.py`.
+- **Redacted rotated pages:** flattening a page whose parent `/Pages` node carried an inherited `/Rotate` or `/CropBox` now stays upright instead of double-rotating.
+- **BIP-39 password meter:** 4+ word random passphrases starting with words like `Dragon` or `Master` are no longer penalized as a common password root.
+- **Web UI & RAM hygiene:** allowed combining keyfile-only files, fixed double-submit and concurrent Check races, reset the Copy countdown label on **Clear all**, applied EXIF orientation to uploaded signature photos, wiped signature canvases and single-file output buffers, fixed WASM heap leaks on OOM, and prefixed Windows reserved download filenames (`CON`, `NUL`, etc.).
+
 ## Unreleased
 
 ### Fixed (security review)

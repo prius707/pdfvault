@@ -466,6 +466,23 @@ select:focus {
   font-size: 12px;
 }
 
+.file-kf-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.file-kf-name {
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+
 .file-actions {
   display: flex;
   gap: 4px;

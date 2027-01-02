@@ -29,7 +29,7 @@ static bool rand_range(uint32_t max, uint32_t *out) {
 static bool generate_from_alphabet(int length, const char *alphabet, uint32_t alen,
                                    const char *const *classes, int class_count,
                                    char *out, size_t out_cap) {
-    if ((size_t)length + 1 > out_cap) return false;
+    if (length <= 0 || class_count < 0 || class_count > 4 || length < class_count || (size_t)length + 1 > out_cap) return false;
     for (int i = 0; i < length; i++) {
         uint32_t idx = 0;
         if (!rand_range(alen, &idx)) return false;
@@ -99,7 +99,7 @@ static bool generate_passphrase(int word_count, char *out, size_t out_cap) {
     for (int i = 0; i < word_count; i++) {
         for (;;) {
             uint32_t idx = 0;
-            if (!rand_range(PV_WORDLIST_COUNT, &idx)) return false;
+            if (!rand_range(PV_WORDLIST_COUNT, &idx)) { pv_secure_zero(picked, sizeof(picked)); return false; }
             bool dup = false;
             for (int j = 0; j < i; j++) if (picked[j] == idx) dup = true;
             if (!dup) { picked[i] = idx; break; }
@@ -110,13 +110,16 @@ static bool generate_passphrase(int word_count, char *out, size_t out_cap) {
     for (int i = 0; i < word_count; i++) {
         const char *w = pv_wordlist_get(picked[i]);
         size_t wlen = strlen(w);
-        if (pos + wlen + 8 >= out_cap) return false;
+        if (pos + wlen + 8 >= out_cap) { pv_secure_zero(picked, sizeof(picked)); return false; }
         if (i > 0) out[pos++] = '-';
         out[pos++] = (char)toupper((unsigned char)w[0]);
         if (wlen > 1) { memcpy(out + pos, w + 1, wlen - 1); pos += wlen - 1; }
     }
     uint32_t suf = 0, sym = 0;
-    if (!rand_range(90, &suf) || !rand_range((uint32_t)(sizeof(PW_SYMS) - 1), &sym)) return false;
+    if (!rand_range(90, &suf) || !rand_range((uint32_t)(sizeof(PW_SYMS) - 1), &sym)) {
+        pv_secure_zero(picked, sizeof(picked));
+        return false;
+    }
     suf += 10;
     out[pos++] = '-';
     out[pos++] = (char)('0' + (suf / 10));
@@ -299,7 +302,8 @@ void pv_analyze_password(const char *pw, pv_pw_analysis *out) {
     if (div_cap < eff) eff = div_cap;
 
     int pw_words = 0, pw_extra = 0, grp_alnum = 0;
-    if (looks_like_word_passphrase(pw, n, &pw_words, &pw_extra)) {
+    bool is_word_passphrase = looks_like_word_passphrase(pw, n, &pw_words, &pw_extra);
+    if (is_word_passphrase) {
         double word_cap = (double)pw_words * 11.0 + (double)pw_extra;
         if (word_cap < eff) eff = word_cap;
     } else if (looks_like_grouped_alnum(pw, n, &grp_alnum)) {
@@ -324,11 +328,14 @@ void pv_analyze_password(const char *pw, pv_pw_analysis *out) {
         "dragon","monkey","iloveyou","trustno1","sunshine","princess","master", NULL
     };
     double penalty = 0.0;
-    for (int i = 0; roots[i]; i++) {
-        if (strncmp(lower, roots[i], strlen(roots[i])) == 0) {
-            append_warn(out->warnings, sizeof(out->warnings), "common root (AI cracks instantly)");
-            penalty += 38.0;
-            break;
+    /* Do not penalize multi-word random passphrases (e.g. BIP-39 words like "Dragon-...") */
+    if (!is_word_passphrase || pw_words < 4) {
+        for (int i = 0; roots[i]; i++) {
+            if (strncmp(lower, roots[i], strlen(roots[i])) == 0) {
+                append_warn(out->warnings, sizeof(out->warnings), "common root (AI cracks instantly)");
+                penalty += 38.0;
+                break;
+            }
         }
     }
     static const char *const seqs[] = {
@@ -359,6 +366,9 @@ void pv_analyze_password(const char *pw, pv_pw_analysis *out) {
     if (n > 127) {
         append_warn(out->warnings, sizeof(out->warnings), "PDF truncates after 127 bytes");
     }
+
+    pv_secure_zero(lower, sizeof(lower));
+    pv_secure_zero(freq, sizeof(freq));
 
     int bits = (int)llround(eff - penalty);
     if (bits < 0) bits = 0;

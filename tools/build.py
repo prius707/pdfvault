@@ -210,17 +210,25 @@ def main():
     ap.add_argument("--zig", default=None, help="path to the zig executable (or set ZIG env var)")
     ap.add_argument("--no-wasm", action="store_true", help="reuse the existing web/pdfvault.wasm")
     ap.add_argument("--test", action="store_true", help="run tools/test.mjs after building")
+    ap.add_argument("--all-tests", action="store_true", help="run the full tools/run_all_tests.py suite after building")
     args = ap.parse_args()
 
+    zig = find_zig(args.zig)
     if not args.no_wasm:
-        build_wasm(find_zig(args.zig))
+        build_wasm(zig)
     pin_wasm_hash()
     stamp_sri()
     single_sha = build_single_file()
     mirror_docs()
     write_checksums()
     print("\nPDFVault.html sha256:", single_sha)
-    if args.test:
+    if args.all_tests:
+        print("\n[7] running tools/run_all_tests.py")
+        cmd = [sys.executable, os.path.join("tools", "run_all_tests.py")]
+        if os.path.isfile(zig):
+            cmd += ["--zig", zig]
+        run(cmd)
+    elif args.test:
         print("\n[7] running tools/test.mjs")
         run(["node", os.path.join("tools", "test.mjs")])
 

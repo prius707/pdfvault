@@ -4,7 +4,9 @@
 #include <string.h>
 #include "crypto.h"
 
+#ifdef __wasm__
 __attribute__((import_module("env"), import_name("pv_host_random")))
+#endif
 extern int pv_host_random(uint8_t *out, size_t len);
 
 bool pv_random_bytes(uint8_t *out, size_t len) {
@@ -81,7 +83,7 @@ void pv_sha256(const uint8_t *data, size_t len, uint8_t out[32]) {
     for (; i + 64 <= len; i += 64) sha256_block(s, data + i);
     uint8_t blk[64];
     size_t rem = len - i;
-    memcpy(blk, data + i, rem);
+    if (rem > 0) memcpy(blk, data + i, rem);
     blk[rem++] = 0x80;
     if (rem > 56) {
         memset(blk + rem, 0, 64 - rem);
@@ -98,6 +100,8 @@ void pv_sha256(const uint8_t *data, size_t len, uint8_t out[32]) {
         out[k*4+2] = (uint8_t)(s[k] >> 8);
         out[k*4+3] = (uint8_t)(s[k]);
     }
+    pv_secure_zero(blk, sizeof(blk));
+    pv_secure_zero(s, sizeof(s));
 }
 
 /* --- SHA-384 / SHA-512 --- */
@@ -155,7 +159,7 @@ static void sha512_core(const uint64_t init[8], const uint8_t *data, size_t len,
     for (; i + 128 <= len; i += 128) sha512_block(s, data + i);
     uint8_t blk[128];
     size_t rem = len - i;
-    memcpy(blk, data + i, rem);
+    if (rem > 0) memcpy(blk, data + i, rem);
     blk[rem++] = 0x80;
     if (rem > 112) {
         memset(blk + rem, 0, 128 - rem);
@@ -169,6 +173,8 @@ static void sha512_core(const uint64_t init[8], const uint8_t *data, size_t len,
     for (int k = 0; k < out_words; k++)
         for (int j = 0; j < 8; j++)
             out[k*8 + j] = (uint8_t)(s[k] >> (56 - j * 8));
+    pv_secure_zero(blk, sizeof(blk));
+    pv_secure_zero(s, sizeof(s));
 }
 
 void pv_sha384(const uint8_t *data, size_t len, uint8_t out[48]) {
@@ -231,7 +237,7 @@ void pv_md5(const uint8_t *data, size_t len, uint8_t out[16]) {
     for (; i + 64 <= len; i += 64) md5_block(s, data + i);
     uint8_t blk[64];
     size_t rem = len - i;
-    memcpy(blk, data + i, rem);
+    if (rem > 0) memcpy(blk, data + i, rem);
     blk[rem++] = 0x80;
     if (rem > 56) {
         memset(blk + rem, 0, 64 - rem);
@@ -248,132 +254,263 @@ void pv_md5(const uint8_t *data, size_t len, uint8_t out[16]) {
         out[k*4+2] = (uint8_t)(s[k] >> 16);
         out[k*4+3] = (uint8_t)(s[k] >> 24);
     }
+    pv_secure_zero(blk, sizeof(blk));
+    pv_secure_zero(s, sizeof(s));
 }
 
-/* --- AES-128 / AES-256 (FIPS 197) --- */
-static const uint8_t SBOX[256] = {
-    0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
-    0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
-    0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
-    0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
-    0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
-    0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
-    0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
-    0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
-    0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
-    0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
-    0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
-    0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
-    0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
-    0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
-    0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
-    0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
-};
+/* --- Constant-Time Bitsliced AES-128 / AES-256 (FIPS 197, zero lookup tables) --- */
 
-static const uint8_t RSBOX[256] = {
-    0x52,0x09,0x6a,0xd5,0x30,0x36,0xa5,0x38,0xbf,0x40,0xa3,0x9e,0x81,0xf3,0xd7,0xfb,
-    0x7c,0xe3,0x39,0x82,0x9b,0x2f,0xff,0x87,0x34,0x8e,0x43,0x44,0xc4,0xde,0xe9,0xcb,
-    0x54,0x7b,0x94,0x32,0xa6,0xc2,0x23,0x3d,0xee,0x4c,0x95,0x0b,0x42,0xfa,0xc3,0x4e,
-    0x08,0x2e,0xa1,0x66,0x28,0xd9,0x24,0xb2,0x76,0x5b,0xa2,0x49,0x6d,0x8b,0xd1,0x25,
-    0x72,0xf8,0xf6,0x64,0x86,0x68,0x98,0x16,0xd4,0xa4,0x5c,0xcc,0x5d,0x65,0xb6,0x92,
-    0x6c,0x70,0x48,0x50,0xfd,0xed,0xb9,0xda,0x5e,0x15,0x46,0x57,0xa7,0x8d,0x9d,0x84,
-    0x90,0xd8,0xab,0x00,0x8c,0xbc,0xd3,0x0a,0xf7,0xe4,0x58,0x05,0xb8,0xb3,0x45,0x06,
-    0xd0,0x2c,0x1e,0x8f,0xca,0x3f,0x0f,0x02,0xc1,0xaf,0xbd,0x03,0x01,0x13,0x8a,0x6b,
-    0x3a,0x91,0x11,0x41,0x4f,0x67,0xdc,0xea,0x97,0xf2,0xcf,0xce,0xf0,0xb4,0xe6,0x73,
-    0x96,0xac,0x74,0x22,0xe7,0xad,0x35,0x85,0xe2,0xf9,0x37,0xe8,0x1c,0x75,0xdf,0x6e,
-    0x47,0xf1,0x1a,0x71,0x1d,0x29,0xc5,0x89,0x6f,0xb7,0x62,0x0e,0xaa,0x18,0xbe,0x1b,
-    0xfc,0x56,0x3e,0x4b,0xc6,0xd2,0x79,0x20,0x9a,0xdb,0xc0,0xfe,0x78,0xcd,0x5a,0xf4,
-    0x1f,0xdd,0xa8,0x33,0x88,0x07,0xc7,0x31,0xb1,0x12,0x10,0x59,0x27,0x80,0xec,0x5f,
-    0x60,0x51,0x7f,0xa9,0x19,0xb5,0x4a,0x0d,0x2d,0xe5,0x7a,0x9f,0x93,0xc9,0x9c,0xef,
-    0xa0,0xe0,0x3b,0x4d,0xae,0x2a,0xf5,0xb0,0xc8,0xeb,0xbb,0x3c,0x83,0x53,0x99,0x61,
-    0x17,0x2b,0x04,0x7e,0xba,0x77,0xd6,0x26,0xe1,0x69,0x14,0x63,0x55,0x21,0x0c,0x7d
-};
+static inline uint32_t load32_le(const uint8_t p[4]) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
 
-static inline uint8_t xtime(uint8_t x) { return (uint8_t)((x << 1) ^ ((x >> 7) * 0x1b)); }
+static inline void store32_le(uint8_t p[4], uint32_t v) {
+    p[0] = (uint8_t)(v & 0xff);
+    p[1] = (uint8_t)((v >> 8) & 0xff);
+    p[2] = (uint8_t)((v >> 16) & 0xff);
+    p[3] = (uint8_t)((v >> 24) & 0xff);
+}
+
+/* Self-inverse 3-stage bit-matrix transpose:
+   [blk, c1, c0 | r1, r0, k2, k1, k0]  <==>  [k2, k1, k0 | r1, r0, blk, c1, c0] */
+#define SWAP_MOVE(a, b, mask, shift) do { \
+    uint32_t _t = (((a) >> (shift)) ^ (b)) & (mask); \
+    (a) ^= _t << (shift); \
+    (b) ^= _t; \
+} while (0)
+
+static void aes_ortho(uint32_t q[8]) {
+    SWAP_MOVE(q[0], q[4], 0x0f0f0f0fu, 4);
+    SWAP_MOVE(q[1], q[5], 0x0f0f0f0fu, 4);
+    SWAP_MOVE(q[2], q[6], 0x0f0f0f0fu, 4);
+    SWAP_MOVE(q[3], q[7], 0x0f0f0f0fu, 4);
+
+    SWAP_MOVE(q[0], q[2], 0x33333333u, 2);
+    SWAP_MOVE(q[1], q[3], 0x33333333u, 2);
+    SWAP_MOVE(q[4], q[6], 0x33333333u, 2);
+    SWAP_MOVE(q[5], q[7], 0x33333333u, 2);
+
+    SWAP_MOVE(q[0], q[1], 0x55555555u, 1);
+    SWAP_MOVE(q[2], q[3], 0x55555555u, 1);
+    SWAP_MOVE(q[4], q[5], 0x55555555u, 1);
+    SWAP_MOVE(q[6], q[7], 0x55555555u, 1);
+}
+
+/* Boyar-Peralta (2010) 115-gate constant-time AES S-box across 32 bytes in parallel */
+static void aes_bitslice_sbox(uint32_t q[8]) {
+    uint32_t x0 = q[7], x1 = q[6], x2 = q[5], x3 = q[4];
+    uint32_t x4 = q[3], x5 = q[2], x6 = q[1], x7 = q[0];
+
+    uint32_t y14 = x3 ^ x5, y13 = x0 ^ x6, y9 = x0 ^ x3, y8 = x0 ^ x5;
+    uint32_t t0 = x1 ^ x2, y1 = t0 ^ x7, y4 = y1 ^ x3, y12 = y13 ^ y14;
+    uint32_t y2 = y1 ^ x0, y5 = y1 ^ x6, y3 = y5 ^ y8, t1 = x4 ^ y12;
+    uint32_t y15 = t1 ^ x5, y20 = t1 ^ x1, y6 = y15 ^ x7, y10 = y15 ^ t0;
+    uint32_t y11 = y20 ^ y9, y7 = x7 ^ y11, y17 = y10 ^ y11, y19 = y10 ^ y8;
+    uint32_t y16 = t0 ^ y11, y21 = y13 ^ y16, y18 = x0 ^ y16;
+
+    uint32_t t2 = y12 & y15, t3 = y3 & y6, t4 = t3 ^ t2, t5 = y4 & x7;
+    uint32_t t6 = t5 ^ t2, t7 = y13 & y16, t8 = y5 & y1, t9 = t8 ^ t7;
+    uint32_t t10 = y2 & y7, t11 = t10 ^ t7, t12 = y9 & y11, t13 = y14 & y17;
+    uint32_t t14 = t13 ^ t12, t15 = y8 & y10, t16 = t15 ^ t12, t17 = t4 ^ y20;
+    uint32_t t18 = t6 ^ t16, t19 = t9 ^ t14, t20 = t11 ^ t16, t21 = t17 ^ t14;
+    uint32_t t22 = t18 ^ y19, t23 = t19 ^ y21, t24 = t20 ^ y18;
+    uint32_t t25 = t21 ^ t22, t26 = t21 & t23, t27 = t24 ^ t26, t28 = t25 & t27;
+    uint32_t t29 = t28 ^ t22, t30 = t23 ^ t24, t31 = t22 ^ t26, t32 = t31 & t30;
+    uint32_t t33 = t32 ^ t24, t34 = t23 ^ t33, t35 = t27 ^ t33, t36 = t24 & t35;
+    uint32_t t37 = t36 ^ t34, t38 = t27 ^ t36, t39 = t29 & t38, t40 = t25 ^ t39;
+    uint32_t t41 = t40 ^ t37, t42 = t29 ^ t33, t43 = t29 ^ t40, t44 = t33 ^ t37;
+    uint32_t t45 = t42 ^ t41;
+
+    uint32_t z0 = t44 & y15, z1 = t37 & y6, z2 = t33 & x7, z3 = t43 & y16;
+    uint32_t z4 = t40 & y1, z5 = t29 & y7, z6 = t42 & y11, z7 = t45 & y17;
+    uint32_t z8 = t41 & y10, z9 = t44 & y12, z10 = t37 & y3, z11 = t33 & y4;
+    uint32_t z12 = t43 & y13, z13 = t40 & y5, z14 = t29 & y2, z15 = t42 & y9;
+    uint32_t z16 = t45 & y14, z17 = t41 & y8;
+
+    uint32_t t46 = z15 ^ z16, t47 = z10 ^ z11, t48 = z5 ^ z13, t49 = z9 ^ z10;
+    uint32_t t50 = z2 ^ z12, t51 = z2 ^ z5, t52 = z7 ^ z8, t53 = z0 ^ z3;
+    uint32_t t54 = z6 ^ z7, t55 = z16 ^ z17, t56 = z12 ^ t48, t57 = t50 ^ t53;
+    uint32_t t58 = z4 ^ t46, t59 = z3 ^ t54, t60 = t46 ^ t57, t61 = z14 ^ t57;
+    uint32_t t62 = t52 ^ t58, t63 = t49 ^ t58, t64 = z4 ^ t59, t65 = t61 ^ t62;
+    uint32_t t66 = z1 ^ t63, t67 = t64 ^ t65;
+
+    uint32_t s0 = t59 ^ t63;
+    uint32_t s6 = t56 ^ ~t62;
+    uint32_t s7 = t48 ^ ~t60;
+    uint32_t s3 = t53 ^ t66;
+    uint32_t s4 = t51 ^ t66;
+    uint32_t s5 = t47 ^ t65;
+    uint32_t s1 = t64 ^ ~s3;
+    uint32_t s2 = t55 ^ ~t67;
+
+    q[0] = s7; q[1] = s6; q[2] = s5; q[3] = s4;
+    q[4] = s3; q[5] = s2; q[6] = s1; q[7] = s0;
+}
+
+static void aes_bitslice_inv_affine(uint32_t q[8]) {
+    uint32_t a[8];
+    for (int i = 0; i < 8; i++) {
+        a[i] = q[(i + 7) & 7] ^ q[(i + 5) & 7] ^ q[(i + 2) & 7];
+    }
+    a[0] = ~a[0];
+    a[2] = ~a[2];
+    memcpy(q, a, sizeof(a));
+}
+
+static void aes_bitslice_inv_sbox(uint32_t q[8]) {
+    aes_bitslice_inv_affine(q);
+    aes_bitslice_sbox(q);
+    aes_bitslice_inv_affine(q);
+}
+
+static uint32_t aes_subword_ct(uint32_t w) {
+    uint32_t q[8] = { w, 0, 0, 0, 0, 0, 0, 0 };
+    aes_ortho(q);
+    aes_bitslice_sbox(q);
+    aes_ortho(q);
+    return q[0];
+}
+
+static void aes_shift_rows(uint32_t q[8]) {
+    for (int i = 0; i < 8; i++) {
+        uint32_t x = q[i];
+        q[i] = (x & 0x000000ffu)
+             | ((x & 0x0000ee00u) >> 1) | ((x & 0x00001100u) << 3)
+             | ((x & 0x00cc0000u) >> 2) | ((x & 0x00330000u) << 2)
+             | ((x & 0x77000000u) << 1) | ((x & 0x88000000u) >> 3);
+    }
+}
+
+static void aes_inv_shift_rows(uint32_t q[8]) {
+    for (int i = 0; i < 8; i++) {
+        uint32_t x = q[i];
+        q[i] = (x & 0x000000ffu)
+             | ((x & 0x00007700u) << 1) | ((x & 0x00008800u) >> 3)
+             | ((x & 0x00cc0000u) >> 2) | ((x & 0x00330000u) << 2)
+             | ((x & 0xee000000u) >> 1) | ((x & 0x11000000u) << 3);
+    }
+}
+
+static void aes_mix_columns(uint32_t q[8]) {
+    uint32_t d[8], s123[8];
+    for (int i = 0; i < 8; i++) {
+        uint32_t s0 = q[i];
+        uint32_t s1 = rotr32(s0, 8);
+        uint32_t s2 = rotr32(s0, 16);
+        uint32_t s3 = rotr32(s0, 24);
+        d[i] = s0 ^ s1;
+        s123[i] = s1 ^ s2 ^ s3;
+    }
+    q[0] = d[7] ^ s123[0];
+    q[1] = d[0] ^ d[7] ^ s123[1];
+    q[2] = d[1] ^ s123[2];
+    q[3] = d[2] ^ d[7] ^ s123[3];
+    q[4] = d[3] ^ d[7] ^ s123[4];
+    q[5] = d[4] ^ s123[5];
+    q[6] = d[5] ^ s123[6];
+    q[7] = d[6] ^ s123[7];
+}
+
+static void aes_inv_mix_columns(uint32_t q[8]) {
+    /* M^-1 = M * M^2 where M^2(a)_r = a_r ^ 4*(a_r ^ a_{r+2}) */
+    uint32_t u[8], u2[8], u4[8];
+    for (int i = 0; i < 8; i++) u[i] = q[i] ^ rotr32(q[i], 16);
+    u2[0] = u[7]; u2[1] = u[0] ^ u[7]; u2[2] = u[1]; u2[3] = u[2] ^ u[7];
+    u2[4] = u[3] ^ u[7]; u2[5] = u[4]; u2[6] = u[5]; u2[7] = u[6];
+    u4[0] = u2[7]; u4[1] = u2[0] ^ u2[7]; u4[2] = u2[1]; u4[3] = u2[2] ^ u2[7];
+    u4[4] = u2[3] ^ u2[7]; u4[5] = u2[4]; u4[6] = u2[5]; u4[7] = u2[6];
+    for (int i = 0; i < 8; i++) q[i] ^= u4[i];
+    aes_mix_columns(q);
+}
 
 typedef struct {
-    uint8_t rk[240];
+    uint32_t rk[15][8]; /* pre-orthogonalized round keys duplicated for both block lanes */
     int nr;
 } aes_ctx;
 
 static void aes_init(aes_ctx *ctx, const uint8_t *key, size_t key_len) {
     static const uint8_t RCON[11] = {0,1,2,4,8,16,32,64,128,27,54};
+    uint32_t w[60];
     int nk = (int)(key_len / 4);
     ctx->nr = nk + 6;
-    memcpy(ctx->rk, key, key_len);
+    for (int i = 0; i < nk; i++) w[i] = load32_le(key + i * 4);
     int total = 4 * (ctx->nr + 1);
     for (int i = nk; i < total; i++) {
-        uint8_t t[4];
-        memcpy(t, ctx->rk + (i - 1) * 4, 4);
+        uint32_t t = w[i - 1];
         if (i % nk == 0) {
-            uint8_t tmp = t[0];
-            t[0] = SBOX[t[1]] ^ RCON[i / nk];
-            t[1] = SBOX[t[2]];
-            t[2] = SBOX[t[3]];
-            t[3] = SBOX[tmp];
+            t = aes_subword_ct(rotr32(t, 8)) ^ (uint32_t)RCON[i / nk];
         } else if (nk > 6 && (i % nk == 4)) {
-            for (int j = 0; j < 4; j++) t[j] = SBOX[t[j]];
+            t = aes_subword_ct(t);
         }
-        for (int j = 0; j < 4; j++)
-            ctx->rk[i * 4 + j] = ctx->rk[(i - nk) * 4 + j] ^ t[j];
+        w[i] = w[i - nk] ^ t;
+    }
+    for (int r = 0; r <= ctx->nr; r++) {
+        uint32_t q[8] = {
+            w[r * 4 + 0], w[r * 4 + 1], w[r * 4 + 2], w[r * 4 + 3],
+            w[r * 4 + 0], w[r * 4 + 1], w[r * 4 + 2], w[r * 4 + 3]
+        };
+        aes_ortho(q);
+        memcpy(ctx->rk[r], q, sizeof(q));
+    }
+    pv_secure_zero(w, sizeof(w));
+}
+
+static void aes_enc_2blocks(const aes_ctx *ctx,
+                            const uint8_t in0[16], const uint8_t in1[16],
+                            uint8_t out0[16], uint8_t out1[16]) {
+    uint32_t q[8] = {
+        load32_le(in0 + 0), load32_le(in0 + 4), load32_le(in0 + 8), load32_le(in0 + 12),
+        in1 ? load32_le(in1 + 0) : 0, in1 ? load32_le(in1 + 4) : 0,
+        in1 ? load32_le(in1 + 8) : 0, in1 ? load32_le(in1 + 12) : 0
+    };
+    aes_ortho(q);
+    for (int i = 0; i < 8; i++) q[i] ^= ctx->rk[0][i];
+    for (int r = 1; r <= ctx->nr; r++) {
+        aes_bitslice_sbox(q);
+        aes_shift_rows(q);
+        if (r < ctx->nr) aes_mix_columns(q);
+        for (int i = 0; i < 8; i++) q[i] ^= ctx->rk[r][i];
+    }
+    aes_ortho(q);
+    store32_le(out0 + 0, q[0]); store32_le(out0 + 4, q[1]);
+    store32_le(out0 + 8, q[2]); store32_le(out0 + 12, q[3]);
+    if (out1) {
+        store32_le(out1 + 0, q[4]); store32_le(out1 + 4, q[5]);
+        store32_le(out1 + 8, q[6]); store32_le(out1 + 12, q[7]);
+    }
+}
+
+static void aes_dec_2blocks(const aes_ctx *ctx,
+                            const uint8_t in0[16], const uint8_t in1[16],
+                            uint8_t out0[16], uint8_t out1[16]) {
+    uint32_t q[8] = {
+        load32_le(in0 + 0), load32_le(in0 + 4), load32_le(in0 + 8), load32_le(in0 + 12),
+        in1 ? load32_le(in1 + 0) : 0, in1 ? load32_le(in1 + 4) : 0,
+        in1 ? load32_le(in1 + 8) : 0, in1 ? load32_le(in1 + 12) : 0
+    };
+    aes_ortho(q);
+    for (int i = 0; i < 8; i++) q[i] ^= ctx->rk[ctx->nr][i];
+    for (int r = ctx->nr - 1; r >= 0; r--) {
+        aes_inv_shift_rows(q);
+        aes_bitslice_inv_sbox(q);
+        for (int i = 0; i < 8; i++) q[i] ^= ctx->rk[r][i];
+        if (r > 0) aes_inv_mix_columns(q);
+    }
+    aes_ortho(q);
+    store32_le(out0 + 0, q[0]); store32_le(out0 + 4, q[1]);
+    store32_le(out0 + 8, q[2]); store32_le(out0 + 12, q[3]);
+    if (out1) {
+        store32_le(out1 + 0, q[4]); store32_le(out1 + 4, q[5]);
+        store32_le(out1 + 8, q[6]); store32_le(out1 + 12, q[7]);
     }
 }
 
 static void aes_enc_block(const aes_ctx *ctx, const uint8_t in[16], uint8_t out[16]) {
-    uint8_t s[16];
-    for (int i = 0; i < 16; i++) s[i] = in[i] ^ ctx->rk[i];
-    for (int r = 1; r <= ctx->nr; r++) {
-        for (int i = 0; i < 16; i++) s[i] = SBOX[s[i]];
-        uint8_t t;
-        t=s[1]; s[1]=s[5]; s[5]=s[9]; s[9]=s[13]; s[13]=t;
-        t=s[2]; s[2]=s[10]; s[10]=t; t=s[6]; s[6]=s[14]; s[14]=t;
-        t=s[15]; s[15]=s[11]; s[11]=s[7]; s[7]=s[3]; s[3]=t;
-        if (r < ctx->nr) {
-            for (int c = 0; c < 4; c++) {
-                int i = c * 4;
-                uint8_t a0=s[i], a1=s[i+1], a2=s[i+2], a3=s[i+3];
-                uint8_t x = a0^a1^a2^a3;
-                s[i]   ^= x ^ xtime(a0^a1);
-                s[i+1] ^= x ^ xtime(a1^a2);
-                s[i+2] ^= x ^ xtime(a2^a3);
-                s[i+3] ^= x ^ xtime(a3^a0);
-            }
-        }
-        const uint8_t *rk = ctx->rk + r * 16;
-        for (int i = 0; i < 16; i++) s[i] ^= rk[i];
-    }
-    memcpy(out, s, 16);
+    aes_enc_2blocks(ctx, in, NULL, out, NULL);
 }
 
 static void aes_dec_block(const aes_ctx *ctx, const uint8_t in[16], uint8_t out[16]) {
-    uint8_t s[16];
-    const uint8_t *rk = ctx->rk + ctx->nr * 16;
-    for (int i = 0; i < 16; i++) s[i] = in[i] ^ rk[i];
-    for (int r = ctx->nr - 1; r >= 0; r--) {
-        uint8_t t;
-        t=s[13]; s[13]=s[9]; s[9]=s[5]; s[5]=s[1]; s[1]=t;
-        t=s[2]; s[2]=s[10]; s[10]=t; t=s[6]; s[6]=s[14]; s[14]=t;
-        t=s[3]; s[3]=s[7]; s[7]=s[11]; s[11]=s[15]; s[15]=t;
-        for (int i = 0; i < 16; i++) s[i] = RSBOX[s[i]];
-        rk = ctx->rk + r * 16;
-        for (int i = 0; i < 16; i++) s[i] ^= rk[i];
-        if (r > 0) {
-            for (int c = 0; c < 4; c++) {
-                int i = c * 4;
-                uint8_t a0 = s[i], a1 = s[i+1], a2 = s[i+2], a3 = s[i+3];
-                /* InvMixColumns = MixColumns * M^2, where M^2(a) XORs u = 4*(a0^a2) and v = 4*(a1^a3) */
-                uint8_t u = xtime(xtime((uint8_t)(a0 ^ a2)));
-                uint8_t v = xtime(xtime((uint8_t)(a1 ^ a3)));
-                a0 ^= u; a1 ^= v; a2 ^= u; a3 ^= v;
-                uint8_t x = (uint8_t)(a0 ^ a1 ^ a2 ^ a3);
-                s[i]   = (uint8_t)(a0 ^ x ^ xtime((uint8_t)(a0 ^ a1)));
-                s[i+1] = (uint8_t)(a1 ^ x ^ xtime((uint8_t)(a1 ^ a2)));
-                s[i+2] = (uint8_t)(a2 ^ x ^ xtime((uint8_t)(a2 ^ a3)));
-                s[i+3] = (uint8_t)(a3 ^ x ^ xtime((uint8_t)(a3 ^ a0)));
-            }
-        }
-    }
-    memcpy(out, s, 16);
+    aes_dec_2blocks(ctx, in, NULL, out, NULL);
 }
 
 bool pv_aes_cbc_encrypt_nopad(const uint8_t *key, size_t key_len,
@@ -402,12 +539,21 @@ bool pv_aes_cbc_decrypt_nopad(const uint8_t *key, size_t key_len,
     aes_init(&ctx, key, key_len);
     uint8_t prev[16];
     memcpy(prev, iv, 16);
-    for (size_t off = 0; off < len; off += 16) {
+    size_t off = 0;
+    for (; off + 32 <= len; off += 32) {
+        uint8_t c0[16], c1[16], d0[16], d1[16];
+        memcpy(c0, in + off, 16);
+        memcpy(c1, in + off + 16, 16);
+        aes_dec_2blocks(&ctx, c0, c1, d0, d1);
+        for (int i = 0; i < 16; i++) out[off + i] = d0[i] ^ prev[i];
+        for (int i = 0; i < 16; i++) out[off + 16 + i] = d1[i] ^ c0[i];
+        memcpy(prev, c1, 16);
+    }
+    if (off < len) {
         uint8_t cur[16], dec[16];
         memcpy(cur, in + off, 16);
         aes_dec_block(&ctx, cur, dec);
         for (int i = 0; i < 16; i++) out[off + i] = dec[i] ^ prev[i];
-        memcpy(prev, cur, 16);
     }
     pv_secure_zero(&ctx, sizeof(ctx));
     return true;
@@ -427,11 +573,12 @@ void pv_aes256_ecb_decrypt_block(const uint8_t key[32], const uint8_t in[16], ui
     pv_secure_zero(&ctx, sizeof(ctx));
 }
 
-/* --- NIST SP 800-38D AES-256-GCM (4-bit Shoup GHASH table, 64-bit word ops) --- */
+/* --- NIST SP 800-38D Constant-Time AES-256-GCM (branchless/tableless Karatsuba GHASH) --- */
 typedef struct {
-    uint64_t hi[16];
-    uint64_t lo[16];
-} ghash_table;
+    uint64_t h0; /* bit-reversed high 64 bits of H */
+    uint64_t h1; /* bit-reversed low 64 bits of H */
+    uint64_t h01;
+} ghash_key;
 
 static inline uint64_t load64_be(const uint8_t p[8]) {
     return ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48) |
@@ -447,74 +594,82 @@ static inline void store64_be(uint8_t p[8], uint64_t v) {
     p[6] = (uint8_t)(v >> 8);  p[7] = (uint8_t)(v);
 }
 
-static void ghash_init(ghash_table *t, const uint8_t H[16]) {
-    t->hi[0] = 0;
-    t->lo[0] = 0;
-    uint64_t vh = load64_be(H);
-    uint64_t vl = load64_be(H + 8);
-    t->hi[8] = vh;
-    t->lo[8] = vl;
-    for (int i = 4; i > 0; i >>= 1) {
-        uint64_t lsb = vl & 1ULL;
-        vl = (vl >> 1) | (vh << 63);
-        vh = (vh >> 1) ^ (lsb ? 0xe100000000000000ULL : 0ULL);
-        t->hi[i] = vh;
-        t->lo[i] = vl;
-    }
-    for (int i = 2; i < 16; i <<= 1) {
-        for (int j = 1; j < i; j++) {
-            t->hi[i + j] = t->hi[i] ^ t->hi[j];
-            t->lo[i + j] = t->lo[i] ^ t->lo[j];
-        }
-    }
+static inline uint64_t bitrev64(uint64_t v) {
+    v = ((v & 0x5555555555555555ULL) << 1) | ((v >> 1) & 0x5555555555555555ULL);
+    v = ((v & 0x3333333333333333ULL) << 2) | ((v >> 2) & 0x3333333333333333ULL);
+    v = ((v & 0x0f0f0f0f0f0f0f0fULL) << 4) | ((v >> 4) & 0x0f0f0f0f0f0f0f0fULL);
+    v = ((v & 0x00ff00ff00ff00ffULL) << 8) | ((v >> 8) & 0x00ff00ff00ff00ffULL);
+    v = ((v & 0x0000ffff0000ffffULL) << 16) | ((v >> 16) & 0x0000ffff0000ffffULL);
+    return (v << 32) | (v >> 32);
 }
 
-static void ghash_mul(uint8_t X[16], const ghash_table *t) {
-    static const uint16_t R[16] = {
-        0x0000, 0x1c20, 0x3840, 0x2460, 0x7080, 0x6ca0, 0x48c0, 0x54e0,
-        0xe100, 0xfd20, 0xd940, 0xc560, 0x9180, 0x8da0, 0xa9c0, 0xb5e0
-    };
-    uint8_t lo = X[15] & 0x0f;
-    uint64_t zh = t->hi[lo];
-    uint64_t zl = t->lo[lo];
-
-    uint8_t hi = X[15] >> 4;
-    uint64_t rem = zl & 0x0f;
-    zl = (zl >> 4) | (zh << 60);
-    zh = (zh >> 4) ^ ((uint64_t)R[rem] << 48);
-    zh ^= t->hi[hi];
-    zl ^= t->lo[hi];
-
-    for (int i = 14; i >= 0; i--) {
-        lo = X[i] & 0x0f;
-        rem = zl & 0x0f;
-        zl = (zl >> 4) | (zh << 60);
-        zh = (zh >> 4) ^ ((uint64_t)R[rem] << 48);
-        zh ^= t->hi[lo];
-        zl ^= t->lo[lo];
-
-        hi = X[i] >> 4;
-        rem = zl & 0x0f;
-        zl = (zl >> 4) | (zh << 60);
-        zh = (zh >> 4) ^ ((uint64_t)R[rem] << 48);
-        zh ^= t->hi[hi];
-        zl ^= t->lo[hi];
-    }
-    store64_be(X, zh);
-    store64_be(X + 8, zl);
+/* Constant-time 32x32 -> 64-bit carryless multiply over GF(2) (masked 4-bit lanes) */
+static inline uint64_t bmul32(uint32_t x, uint32_t y) {
+    uint64_t x0 = x & 0x11111111u, x1 = x & 0x22222222u;
+    uint64_t x2 = x & 0x44444444u, x3 = x & 0x88888888u;
+    uint64_t y0 = y & 0x11111111u, y1 = y & 0x22222222u;
+    uint64_t y2 = y & 0x44444444u, y3 = y & 0x88888888u;
+    uint64_t z0 = ((x0 * y0) ^ (x1 * y3) ^ (x2 * y2) ^ (x3 * y1)) & 0x1111111111111111ULL;
+    uint64_t z1 = ((x0 * y1) ^ (x1 * y0) ^ (x2 * y3) ^ (x3 * y2)) & 0x2222222222222222ULL;
+    uint64_t z2 = ((x0 * y2) ^ (x1 * y1) ^ (x2 * y0) ^ (x3 * y3)) & 0x4444444444444444ULL;
+    uint64_t z3 = ((x0 * y3) ^ (x1 * y2) ^ (x2 * y1) ^ (x3 * y0)) & 0x8888888888888888ULL;
+    return z0 | z1 | z2 | z3;
 }
 
-static void ghash_update(uint8_t Y[16], const ghash_table *t, const uint8_t *data, size_t len) {
+static inline void bmul64(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo) {
+    uint32_t a0 = (uint32_t)a, a1 = (uint32_t)(a >> 32);
+    uint32_t b0 = (uint32_t)b, b1 = (uint32_t)(b >> 32);
+    uint64_t z0 = bmul32(a0, b0);
+    uint64_t z2 = bmul32(a1, b1);
+    uint64_t z1 = bmul32(a0 ^ a1, b0 ^ b1) ^ z0 ^ z2;
+    *lo = z0 ^ (z1 << 32);
+    *hi = z2 ^ (z1 >> 32);
+}
+
+static void ghash_init(ghash_key *k, const uint8_t H[16]) {
+    k->h0 = bitrev64(load64_be(H));
+    k->h1 = bitrev64(load64_be(H + 8));
+    k->h01 = k->h0 ^ k->h1;
+}
+
+/* Constant-time GF(2^128) multiply in bit-reversed representation: y *= H mod (t^128+t^7+t^2+t+1) */
+static void ghash_mul_rev(uint64_t *y0, uint64_t *y1, const ghash_key *k) {
+    uint64_t x0 = *y0, x1 = *y1;
+    uint64_t p0h, p0l, p1h, p1l, p2h, p2l;
+    bmul64(x0, k->h0, &p0h, &p0l);
+    bmul64(x1, k->h1, &p2h, &p2l);
+    bmul64(x0 ^ x1, k->h01, &p1h, &p1l);
+    p1h ^= p0h ^ p2h;
+    p1l ^= p0l ^ p2l;
+
+    uint64_t d0 = p0l;
+    uint64_t d1 = p0h ^ p1l;
+    uint64_t d2 = p1h ^ p2l;
+    uint64_t d3 = p2h;
+
+    d2 ^= (d3 >> 63) ^ (d3 >> 62) ^ (d3 >> 57);
+    d1 ^= (d3 << 1) ^ (d3 << 2) ^ (d3 << 7) ^ d3;
+    d1 ^= (d2 >> 63) ^ (d2 >> 62) ^ (d2 >> 57);
+    d0 ^= (d2 << 1) ^ (d2 << 2) ^ (d2 << 7) ^ d2;
+
+    *y0 = d0;
+    *y1 = d1;
+}
+
+static void ghash_update(uint64_t *y0, uint64_t *y1, const ghash_key *k, const uint8_t *data, size_t len) {
     size_t off = 0;
     while (off + 16 <= len) {
-        for (int i = 0; i < 16; i++) Y[i] ^= data[off + i];
-        ghash_mul(Y, t);
+        *y0 ^= bitrev64(load64_be(data + off));
+        *y1 ^= bitrev64(load64_be(data + off + 8));
+        ghash_mul_rev(y0, y1, k);
         off += 16;
     }
     if (off < len) {
-        size_t rem = len - off;
-        for (size_t i = 0; i < rem; i++) Y[i] ^= data[off + i];
-        ghash_mul(Y, t);
+        uint8_t pad[16] = {0};
+        memcpy(pad, data + off, len - off);
+        *y0 ^= bitrev64(load64_be(pad));
+        *y1 ^= bitrev64(load64_be(pad + 8));
+        ghash_mul_rev(y0, y1, k);
     }
 }
 
@@ -532,35 +687,49 @@ static void gcm_compute_tag(const aes_ctx *ctx, const uint8_t H[16], const uint8
                             const uint8_t *aad, size_t aad_len,
                             const uint8_t *ct, size_t ct_len,
                             uint8_t tag[16]) {
-    ghash_table gt;
-    ghash_init(&gt, H);
-    uint8_t Y[16] = {0};
-    if (aad && aad_len) ghash_update(Y, &gt, aad, aad_len);
-    if (ct && ct_len) ghash_update(Y, &gt, ct, ct_len);
+    ghash_key gk;
+    ghash_init(&gk, H);
+    uint64_t y0 = 0, y1 = 0;
+    if (aad && aad_len) ghash_update(&y0, &y1, &gk, aad, aad_len);
+    if (ct && ct_len) ghash_update(&y0, &y1, &gk, ct, ct_len);
     uint8_t lens[16];
     uint64_t ab = (uint64_t)aad_len * 8, cb = (uint64_t)ct_len * 8;
     store64_be(lens, ab);
     store64_be(lens + 8, cb);
-    ghash_update(Y, &gt, lens, 16);
-    uint8_t S[16];
+    ghash_update(&y0, &y1, &gk, lens, 16);
+    uint8_t Y[16], S[16];
+    store64_be(Y, bitrev64(y0));
+    store64_be(Y + 8, bitrev64(y1));
     aes_enc_block(ctx, J0, S);
     for (int i = 0; i < 16; i++) tag[i] = Y[i] ^ S[i];
+    pv_secure_zero(Y, sizeof(Y));
     pv_secure_zero(S, sizeof(S));
-    pv_secure_zero(&gt, sizeof(gt));
+    pv_secure_zero(&gk, sizeof(gk));
 }
 
 static void gcm_ctr_crypt(const aes_ctx *ctx, const uint8_t J0[16],
                           const uint8_t *in, size_t len, uint8_t *out) {
-    uint8_t ctr[16], ks[16];
-    memcpy(ctr, J0, 16);
-    for (size_t off = 0; off < len; off += 16) {
-        gcm_inc32(ctr);
-        aes_enc_block(ctx, ctr, ks);
+    uint8_t ctr0[16], ctr1[16], ks0[16], ks1[16];
+    memcpy(ctr0, J0, 16);
+    size_t off = 0;
+    for (; off + 32 <= len; off += 32) {
+        gcm_inc32(ctr0);
+        memcpy(ctr1, ctr0, 16);
+        gcm_inc32(ctr1);
+        aes_enc_2blocks(ctx, ctr0, ctr1, ks0, ks1);
+        for (size_t i = 0; i < 16; i++) out[off + i] = in[off + i] ^ ks0[i];
+        for (size_t i = 0; i < 16; i++) out[off + 16 + i] = in[off + 16 + i] ^ ks1[i];
+        memcpy(ctr0, ctr1, 16);
+    }
+    for (; off < len; off += 16) {
+        gcm_inc32(ctr0);
+        aes_enc_block(ctx, ctr0, ks0);
         size_t take = len - off;
         if (take > 16) take = 16;
-        for (size_t i = 0; i < take; i++) out[off + i] = in[off + i] ^ ks[i];
+        for (size_t i = 0; i < take; i++) out[off + i] = in[off + i] ^ ks0[i];
     }
-    pv_secure_zero(ks, sizeof(ks));
+    pv_secure_zero(ks0, sizeof(ks0));
+    pv_secure_zero(ks1, sizeof(ks1));
 }
 
 void pv_aes256_gcm_encrypt(const uint8_t key[32], const uint8_t nonce[12],

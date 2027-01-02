@@ -86,6 +86,8 @@ static void b2b_compress(b2b_state *S, const uint8_t block[128], bool last) {
         B2B_G(r, 7, v[3], v[4], v[ 9], v[14]);
     }
     for (int i = 0; i < 8; i++) S->h[i] ^= v[i] ^ v[i + 8];
+    pv_secure_zero(v, sizeof(v));
+    pv_secure_zero(m, sizeof(m));
 }
 
 static void b2b_init(b2b_state *S, size_t out_len) {
@@ -197,14 +199,14 @@ static inline uint64_t fBlaMka(uint64_t x, uint64_t y) {
     A2_G(v3, v4, v9,  v14); \
 } while (0)
 
-static void fill_block(const a2_block *prev, const a2_block *ref, a2_block *next, bool with_xor) {
-    a2_block R, Z;
-    for (int i = 0; i < 128; i++) R.v[i] = ref->v[i] ^ prev->v[i];
-    Z = R;
+static void fill_block(const a2_block *prev, const a2_block *ref, a2_block *next,
+                       bool with_xor, a2_block *R, a2_block *Z) {
+    for (int i = 0; i < 128; i++) R->v[i] = ref->v[i] ^ prev->v[i];
+    *Z = *R;
 
     /* Row-wise permutation (register-local to avoid pointer aliasing reloads) */
     for (int i = 0; i < 8; i++) {
-        uint64_t *p = &Z.v[16 * i];
+        uint64_t *p = &Z->v[16 * i];
         uint64_t v0 = p[0], v1 = p[1], v2 = p[2], v3 = p[3];
         uint64_t v4 = p[4], v5 = p[5], v6 = p[6], v7 = p[7];
         uint64_t v8 = p[8], v9 = p[9], v10 = p[10], v11 = p[11];
@@ -217,7 +219,7 @@ static void fill_block(const a2_block *prev, const a2_block *ref, a2_block *next
     }
     /* Column-wise permutation */
     for (int i = 0; i < 8; i++) {
-        uint64_t *p = Z.v;
+        uint64_t *p = Z->v;
         uint64_t v0 = p[2*i],     v1 = p[2*i+1],   v2 = p[2*i+16],  v3 = p[2*i+17];
         uint64_t v4 = p[2*i+32],  v5 = p[2*i+33],  v6 = p[2*i+48],  v7 = p[2*i+49];
         uint64_t v8 = p[2*i+64],  v9 = p[2*i+65],  v10 = p[2*i+80], v11 = p[2*i+81];
@@ -230,17 +232,17 @@ static void fill_block(const a2_block *prev, const a2_block *ref, a2_block *next
     }
 
     if (with_xor) {
-        for (int i = 0; i < 128; i++) next->v[i] ^= R.v[i] ^ Z.v[i];
+        for (int i = 0; i < 128; i++) next->v[i] ^= R->v[i] ^ Z->v[i];
     } else {
-        for (int i = 0; i < 128; i++) next->v[i] = R.v[i] ^ Z.v[i];
+        for (int i = 0; i < 128; i++) next->v[i] = R->v[i] ^ Z->v[i];
     }
 }
 
-static void next_addresses(a2_block *addr_blk, a2_block *input_blk) {
+static void next_addresses(a2_block *addr_blk, a2_block *input_blk, a2_block *R, a2_block *Z) {
     static const a2_block zero_blk = {{0}};
     input_blk->v[6]++;
-    fill_block(&zero_blk, input_blk, addr_blk, false);
-    fill_block(&zero_blk, addr_blk, addr_blk, false);
+    fill_block(&zero_blk, input_blk, addr_blk, false, R, Z);
+    fill_block(&zero_blk, addr_blk, addr_blk, false, R, Z);
 }
 
 static uint32_t index_alpha(uint32_t pass, uint32_t slice, uint32_t index,
@@ -278,7 +280,8 @@ bool pv_argon2id(const uint8_t *pwd, size_t pwd_len,
                  const uint8_t *salt, size_t salt_len,
                  uint32_t t_cost, uint32_t m_cost_kib, uint32_t lanes,
                  uint8_t *out, size_t out_len) {
-    if (lanes == 0 || t_cost == 0 || out_len < 4 || out_len > 1024) return false;
+    if (lanes == 0 || lanes > 0x00ffffffu || t_cost == 0 || out_len < 4 || out_len > 1024 ||
+        pwd_len > UINT32_MAX || salt_len > UINT32_MAX) return false;
     uint32_t m_prime = m_cost_kib;
     if (m_prime < 8 * lanes) m_prime = 8 * lanes;
     uint32_t seg_len = m_prime / (4 * lanes);
@@ -322,7 +325,8 @@ bool pv_argon2id(const uint8_t *pwd, size_t pwd_len,
     pv_secure_zero(seed, sizeof(seed));
     pv_secure_zero(blk_bytes, sizeof(blk_bytes));
 
-    /* Fill passes and slices */
+    /* Fill passes and slices (reuse scratch blocks and wipe once after all passes) */
+    a2_block scratch_r, scratch_z;
     for (uint32_t pass = 0; pass < t_cost; pass++) {
         for (uint32_t slice = 0; slice < 4; slice++) {
             bool data_indep = (pass == 0 && slice < 2);
@@ -338,7 +342,7 @@ bool pv_argon2id(const uint8_t *pwd, size_t pwd_len,
                 }
                 uint32_t start_idx = (pass == 0 && slice == 0) ? 2 : 0;
                 if (data_indep && start_idx > 0) {
-                    next_addresses(&addr_blk, &input_blk);
+                    next_addresses(&addr_blk, &input_blk, &scratch_r, &scratch_z);
                 }
                 uint32_t cur_off = lane * lane_len + slice * seg_len + start_idx;
 
@@ -349,7 +353,7 @@ bool pv_argon2id(const uint8_t *pwd, size_t pwd_len,
 
                     uint64_t prand;
                     if (data_indep) {
-                        if (idx % 128 == 0) next_addresses(&addr_blk, &input_blk);
+                        if (idx % 128 == 0) next_addresses(&addr_blk, &input_blk, &scratch_r, &scratch_z);
                         prand = addr_blk.v[idx % 128];
                     } else {
                         prand = mem[prev_off].v[0];
@@ -362,11 +366,13 @@ bool pv_argon2id(const uint8_t *pwd, size_t pwd_len,
                                                    (uint32_t)(prand & 0xffffffffu),
                                                    ref_lane == lane);
                     const a2_block *ref_blk = &mem[ref_lane * lane_len + ref_idx];
-                    fill_block(&mem[prev_off], ref_blk, &mem[cur_off], pass > 0);
+                    fill_block(&mem[prev_off], ref_blk, &mem[cur_off], pass > 0, &scratch_r, &scratch_z);
                 }
             }
         }
     }
+    pv_secure_zero(&scratch_r, sizeof(scratch_r));
+    pv_secure_zero(&scratch_z, sizeof(scratch_z));
 
     /* Finalize: XOR last block of every lane, then H'(C, out_len) */
     a2_block final_blk = mem[lane_len - 1];

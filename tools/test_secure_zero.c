@@ -9,6 +9,12 @@
 #include <stdlib.h>
 #include "../src/crypto.h"
 
+/* Stubs for unrelated symbols referenced by other functions in crypto_portable.c */
+int pv_host_random(uint8_t *out, size_t len) { (void)out; (void)len; return -1; }
+bool pv_ct_equal(const uint8_t *a, const uint8_t *b, size_t len) {
+    (void)a; (void)b; (void)len; return false;
+}
+
 static int fail(const char *msg) {
     fprintf(stderr, "FAIL  %s\n", msg);
     return 1;

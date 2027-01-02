@@ -12,6 +12,14 @@ static void set_err(char *buf, size_t cap, const char *msg) {
     if (buf && cap > 0) snprintf(buf, cap, "%s", msg ? msg : "unknown error");
 }
 
+static void set_errf(char *buf, size_t cap, const char *fmt, ...) {
+    if (!buf || cap == 0) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, cap, fmt, ap);
+    va_end(ap);
+}
+
 /* ============================================================
    Chunked Arena Allocator (leak-free AST lifetime management)
    ============================================================ */
@@ -179,14 +187,18 @@ static pdf_obj *obj_int(pv_arena *a, int64_t i) {
 
 static pdf_obj *obj_real(pv_arena *a, const char *s, size_t n) {
     pdf_obj *o = (pdf_obj *)arena_calloc(a, sizeof(pdf_obj));
-    if (o) { o->type = OBJ_REAL; o->v.str = arena_strndup(a, s, n); }
-    return o;
+    if (!o) return NULL;
+    o->type = OBJ_REAL;
+    o->v.str = arena_strndup(a, s, n);
+    return o->v.str ? o : NULL;
 }
 
 static pdf_obj *obj_name(pv_arena *a, const char *s, size_t n) {
     pdf_obj *o = (pdf_obj *)arena_calloc(a, sizeof(pdf_obj));
-    if (o) { o->type = OBJ_NAME; o->v.str = arena_strndup(a, s, n); }
-    return o;
+    if (!o) return NULL;
+    o->type = OBJ_NAME;
+    o->v.str = arena_strndup(a, s, n);
+    return o->v.str ? o : NULL;
 }
 
 static pdf_obj *obj_name_c(pv_arena *a, const char *s) {
@@ -195,12 +207,12 @@ static pdf_obj *obj_name_c(pv_arena *a, const char *s) {
 
 static pdf_obj *obj_string(pv_arena *a, const uint8_t *data, size_t len, bool is_hex) {
     pdf_obj *o = (pdf_obj *)arena_calloc(a, sizeof(pdf_obj));
-    if (o) {
-        o->type = OBJ_STRING;
-        o->v.s.data = arena_memdup(a, data, len);
-        o->v.s.len = len;
-        o->v.s.is_hex = is_hex;
-    }
+    if (!o) return NULL;
+    o->type = OBJ_STRING;
+    o->v.s.data = arena_memdup(a, data, len);
+    if (!o->v.s.data) return NULL;
+    o->v.s.len = len;
+    o->v.s.is_hex = is_hex;
     return o;
 }
 
@@ -259,7 +271,9 @@ static bool dict_set(pv_arena *a, pdf_obj *d, const char *key, pdf_obj *val) {
         d->v.dict.items = ni;
         d->v.dict.cap = ncap;
     }
-    d->v.dict.items[d->v.dict.len].key = arena_strdup(a, key);
+    char *kdup = arena_strdup(a, key);
+    if (!kdup) return false;
+    d->v.dict.items[d->v.dict.len].key = kdup;
     d->v.dict.items[d->v.dict.len].val = val;
     d->v.dict.len++;
     return true;
@@ -491,7 +505,7 @@ static pdf_obj *p_parse_literal_string(parser *p) {
         bb_putc(&bb, ch);
     }
     pdf_obj *o = obj_string(p->arena, bb.data, bb.len, false);
-    free(bb.data);
+    if (bb.data) { pv_secure_zero(bb.data, bb.len); free(bb.data); }
     return o;
 }
 
@@ -517,7 +531,7 @@ static pdf_obj *p_parse_hex_string(parser *p) {
     }
     if (hi >= 0) bb_putc(&bb, (uint8_t)(hi << 4));
     pdf_obj *o = obj_string(p->arena, bb.data, bb.len, true);
-    free(bb.data);
+    if (bb.data) { pv_secure_zero(bb.data, bb.len); free(bb.data); }
     return o;
 }
 
@@ -691,8 +705,8 @@ static pdf_obj *p_parse_obj(parser *p, int depth) {
         size_t save = p->pos;
         char w2[64], w3[16];
         int64_t gv = 0;
-        if (p_word(p, w2, sizeof(w2)) > 0 && parse_strict_int(w2, &gv) && gv >= 0 &&
-            p_word(p, w3, sizeof(w3)) == 1 && w3[0] == 'R' && iv >= 0) {
+        if (p_word(p, w2, sizeof(w2)) > 0 && parse_strict_int(w2, &gv) && gv >= 0 && gv <= 65535 &&
+            p_word(p, w3, sizeof(w3)) == 1 && w3[0] == 'R' && iv >= 0 && iv <= PV_MAX_OBJ_NUM) {
             return obj_ref(p->arena, (int)iv, (int)gv);
         }
         p->pos = save;
@@ -758,6 +772,7 @@ static bool decompress_stream_bytes(parsed_pdf *doc, pdf_obj *dict,
         return true;
     }
     bool ok = pv_unpredict(inflated, inflated_len, (int)pred, (int)cols, (int)colors, (int)bpc, out, out_len);
+    pv_secure_zero(inflated, inflated_len);
     free(inflated);
     return ok;
 }
@@ -817,10 +832,13 @@ static bool decrypt_obj_in_place(pv_arena *a, const pdf_decrypt_ctx *dc, int obj
             size_t plain_len = 0;
             if (!decrypt_raw_buffer(dc, obj_num, gen_num, o->v.s.data, o->v.s.len, &plain, &plain_len))
                 return false;
-            o->v.s.data = arena_memdup(a, plain, plain_len);
+            uint8_t *dup = arena_memdup(a, plain, plain_len);
+            pv_secure_zero(plain, plain_len);
+            free(plain);
+            if (!dup) return false;
+            o->v.s.data = dup;
             o->v.s.len = plain_len;
             o->v.s.is_hex = true;
-            free(plain);
             return true;
         }
         case OBJ_ARRAY:
@@ -846,10 +864,13 @@ static bool decrypt_obj_in_place(pv_arena *a, const pdf_decrypt_ctx *dc, int obj
                 size_t plain_len = 0;
                 if (!decrypt_raw_buffer(dc, obj_num, gen_num, o->v.stm.data, o->v.stm.len, &plain, &plain_len))
                     return false;
-                o->v.stm.data = arena_memdup(a, plain, plain_len);
+                uint8_t *dup = arena_memdup(a, plain, plain_len);
+                pv_secure_zero(plain, plain_len);
+                free(plain);
+                if (!dup) return false;
+                o->v.stm.data = dup;
                 o->v.stm.len = plain_len;
                 dict_set(a, o->v.stm.dict, "Length", obj_int(a, (int64_t)plain_len));
-                free(plain);
             }
             return true;
         }
@@ -1059,13 +1080,14 @@ static objstm_cache_entry *load_objstm(parsed_pdf *d, int stm_num, int depth) {
     if (!dict_get_int(stm_obj->v.stm.dict, "N", &n_obj) ||
         !dict_get_int(stm_obj->v.stm.dict, "First", &first_off) ||
         n_obj < 0 || n_obj > 500000 || first_off < 0 || (uint64_t)first_off > (uint64_t)body_len) {
+        pv_secure_zero(body, body_len);
         free(body);
         return NULL;
     }
 
     int *nums = (int *)malloc((size_t)(n_obj ? n_obj : 1) * sizeof(int));
     int64_t *offs = (int64_t *)malloc((size_t)(n_obj ? n_obj : 1) * sizeof(int64_t));
-    if (!nums || !offs) { free(nums); free(offs); free(body); return NULL; }
+    if (!nums || !offs) { free(nums); free(offs); pv_secure_zero(body, body_len); free(body); return NULL; }
 
     parser hp = { body, (size_t)first_off, 0, &d->arena, d };
     size_t parsed_cnt = 0;
@@ -1098,6 +1120,7 @@ static objstm_cache_entry *load_objstm(parsed_pdf *d, int stm_num, int depth) {
     }
     free(nums);
     free(offs);
+    pv_secure_zero(body, body_len);
     free(body);
 
     if (d->stms_len >= d->stms_cap) {
@@ -1330,12 +1353,13 @@ static bool setup_doc_decryption(parsed_pdf *d, const char *password,
          * old files; the write path always uses AES-256 (R=6). */
         dc.is_aes = (V == 4 && cfm && strcmp(cfm, "AESV2") == 0);
     } else {
-        snprintf(err_buf, err_cap, "Unsupported PDF encryption handler (V=%d, R=%d).", (int)V, (int)R);
+        set_errf(err_buf, err_cap, "Unsupported PDF encryption handler (V=%d, R=%d).", (int)V, (int)R);
         return false;
     }
 
     dc.active = true;
     d->dec = dc;
+    pv_secure_zero(&dc, sizeof(dc));
 
     /* Clear cached objects (except /Encrypt itself) so subsequent reads decrypt cleanly */
     for (size_t i = 0; i < d->xref_cap; i++) {
@@ -1556,14 +1580,26 @@ static bool collect_pages(parsed_pdf *doc, int node_num,
 
 static bool parse_page_token_num(const char *tok, int total, int *out) {
     while (*tok && isspace((unsigned char)*tok)) tok++;
-    if (strncmp(tok, "end", 3) == 0 || strncmp(tok, "END", 3) == 0 ||
-        (tok[0] == 'l' && (tok[1] == '\0' || isspace((unsigned char)tok[1])))) {
+    if ((strncmp(tok, "end", 3) == 0 || strncmp(tok, "END", 3) == 0) &&
+        (tok[3] == '\0' || isspace((unsigned char)tok[3]))) {
+        const char *p = tok + 3;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (*p != '\0') return false;
+        *out = total;
+        return true;
+    }
+    if (tok[0] == 'l' && (tok[1] == '\0' || isspace((unsigned char)tok[1]))) {
+        const char *p = tok + 1;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (*p != '\0') return false;
         *out = total;
         return true;
     }
     char *end = NULL;
     long v = strtol(tok, &end, 10);
     if (end == tok || v < 1 || v > total) return false;
+    while (*end && isspace((unsigned char)*end)) end++;
+    if (*end != '\0') return false;
     *out = (int)v;
     return true;
 }
@@ -1603,13 +1639,13 @@ static bool parse_page_range(const char *spec, int total, int **out_idx, size_t 
             *dash = '\0';
             if (!parse_page_token_num(tok, total, &s) || !parse_page_token_num(dash + 1, total, &e)) {
                 free(arr);
-                snprintf(err_buf, err_cap, "Invalid page range \"%.*s\" (document has %d pages).", (int)tlen, p, total);
+                set_errf(err_buf, err_cap, "Invalid page range \"%.*s\" (document has %d pages).", (int)tlen, p, total);
                 return false;
             }
         } else {
             if (!parse_page_token_num(tok, total, &s)) {
                 free(arr);
-                snprintf(err_buf, err_cap, "Invalid page number \"%s\" (document has %d pages).", tok, total);
+                set_errf(err_buf, err_cap, "Invalid page number \"%s\" (document has %d pages).", tok, total);
                 return false;
             }
             e = s;
@@ -1617,6 +1653,11 @@ static bool parse_page_range(const char *spec, int total, int **out_idx, size_t 
 
         int step = (s <= e) ? 1 : -1;
         for (int pg = s; ; pg += step) {
+            if (len >= PV_MAX_PAGES) {
+                free(arr);
+                set_err(err_buf, err_cap, "Page range selects too many pages.");
+                return false;
+            }
             if (len >= cap) {
                 size_t ncap = cap ? cap * 2 : 16;
                 int *na = (int *)realloc(arr, ncap * sizeof(int));
@@ -1770,7 +1811,7 @@ static bool hash_copied_stream(const pdf_obj *stm, uint8_t out_hash[32]) {
     bb_append(&bb, stm->v.stm.data, stm->v.stm.len);
     bool ok = !bb.oom && bb.data != NULL;
     if (ok) pv_sha256(bb.data, bb.len, out_hash);
-    free(bb.data);
+    if (bb.data) { pv_secure_zero(bb.data, bb.len); free(bb.data); }
     return ok;
 }
 
@@ -2092,6 +2133,7 @@ static bool wdoc_serialize(writer_doc *w, const char *version, int root_id,
     free(offs);
 
     pdf_obj *tr = obj_dict(&w->arena);
+    if (!tr) { free(bb.data); return false; }
     dict_set(&w->arena, tr, "Size", obj_int(&w->arena, max_id + 1));
     dict_set(&w->arena, tr, "Root", obj_ref(&w->arena, root_id, 0));
     if (encrypt_id > 0) dict_set(&w->arena, tr, "Encrypt", obj_ref(&w->arena, encrypt_id, 0));
@@ -2630,7 +2672,7 @@ bool pv_combine_and_encrypt(const pv_pdf_input *inputs, size_t count,
         parsed_pdf doc;
         char local_err[256] = {0};
         if (!parse_pdf_doc(in->data, in->len, &doc, local_err, sizeof(local_err))) {
-            snprintf(err_buf, err_cap, "Failed to read \"%s\": %s", label, local_err);
+            set_errf(err_buf, err_cap, "Failed to read \"%s\": %s", label, local_err);
             free(bms); wdoc_free(&wdoc);
             return false;
         }
@@ -2638,16 +2680,21 @@ bool pv_combine_and_encrypt(const pv_pdf_input *inputs, size_t count,
         if (dict_get(doc.trailer, "Encrypt")) {
             const char *pw = (in->password && in->password[0]) ? in->password : NULL;
             const char *alt = (in->password_alt && in->password_alt[0]) ? in->password_alt : NULL;
-            if (!pw && !alt) {
-                snprintf(err_buf, err_cap, "\"%s\" is password-protected. Provide its unlock password.", label);
-                parsed_pdf_free(&doc); free(bms); wdoc_free(&wdoc);
-                return false;
-            }
+            /* When a keyfile-derived secret (alt) is present, try it first to avoid an unnecessary R=6 KDF pass.
+               If neither password nor keyfile was provided, try empty user password (permissions-only PDFs). */
             bool unlocked = false;
-            if (pw) unlocked = setup_doc_decryption(&doc, pw, NULL, local_err, sizeof(local_err));
-            if (!unlocked && alt) unlocked = setup_doc_decryption(&doc, alt, NULL, local_err, sizeof(local_err));
+            if (alt) unlocked = setup_doc_decryption(&doc, alt, NULL, local_err, sizeof(local_err));
+            if (!unlocked && pw) unlocked = setup_doc_decryption(&doc, pw, NULL, local_err, sizeof(local_err));
+            if (!unlocked && !pw && !alt) {
+                unlocked = setup_doc_decryption(&doc, "", NULL, local_err, sizeof(local_err));
+                if (!unlocked) {
+                    set_errf(err_buf, err_cap, "\"%s\" is password-protected. Provide its unlock password.", label);
+                    parsed_pdf_free(&doc); free(bms); wdoc_free(&wdoc);
+                    return false;
+                }
+            }
             if (!unlocked) {
-                snprintf(err_buf, err_cap, "Failed to unlock \"%s\": %s", label, local_err);
+                set_errf(err_buf, err_cap, "Failed to unlock \"%s\": %s", label, local_err);
                 parsed_pdf_free(&doc); free(bms); wdoc_free(&wdoc);
                 return false;
             }
@@ -2656,7 +2703,7 @@ bool pv_combine_and_encrypt(const pv_pdf_input *inputs, size_t count,
         pdf_obj *root = doc_resolve(&doc, dict_get(doc.trailer, "Root"), 0);
         pdf_obj *pages_ref = (root && root->type == OBJ_DICT) ? dict_get(root, "Pages") : NULL;
         if (!pages_ref || pages_ref->type != OBJ_REF) {
-            snprintf(err_buf, err_cap, "\"%s\" has a missing or invalid /Pages tree.", label);
+            set_errf(err_buf, err_cap, "\"%s\" has a missing or invalid /Pages tree.", label);
             parsed_pdf_free(&doc); free(bms); wdoc_free(&wdoc);
             return false;
         }
@@ -2664,7 +2711,7 @@ bool pv_combine_and_encrypt(const pv_pdf_input *inputs, size_t count,
         page_list plist = {0};
         uint8_t *vis = (uint8_t *)calloc(doc.xref_cap ? doc.xref_cap : 1, 1);
         if (!vis || !collect_pages(&doc, pages_ref->v.ref.num, NULL, NULL, NULL, NULL, &plist, vis, 0) || plist.len == 0) {
-            snprintf(err_buf, err_cap, "\"%s\" contains 0 readable pages.", label);
+            set_errf(err_buf, err_cap, "\"%s\" contains 0 readable pages.", label);
             free(vis); free(plist.items); parsed_pdf_free(&doc); free(bms); wdoc_free(&wdoc);
             return false;
         }
@@ -2673,7 +2720,7 @@ bool pv_combine_and_encrypt(const pv_pdf_input *inputs, size_t count,
         int *sel_idx = NULL;
         size_t sel_cnt = 0;
         if (!parse_page_range(in->pages, (int)plist.len, &sel_idx, &sel_cnt, local_err, sizeof(local_err))) {
-            snprintf(err_buf, err_cap, "\"%s\": %s", label, local_err);
+            set_errf(err_buf, err_cap, "\"%s\": %s", label, local_err);
             free(plist.items); parsed_pdf_free(&doc); free(bms); wdoc_free(&wdoc);
             return false;
         }
@@ -2921,14 +2968,18 @@ bool pv_combine_and_encrypt(const pv_pdf_input *inputs, size_t count,
         }
 
         pdf_obj *stdcf = obj_dict(&wdoc.arena);
+        pdf_obj *cf = obj_dict(&wdoc.arena);
+        pdf_obj *ed = obj_dict(&wdoc.arena);
+        if (!stdcf || !cf || !ed) {
+            pv_secure_zero(&r6, sizeof(r6));
+            wdoc_free(&wdoc);
+            set_err(err_buf, err_cap, "Out of memory.");
+            return false;
+        }
         dict_set(&wdoc.arena, stdcf, "AuthEvent", obj_name_c(&wdoc.arena, "DocOpen"));
         dict_set(&wdoc.arena, stdcf, "CFM", obj_name_c(&wdoc.arena, "AESV3"));
         dict_set(&wdoc.arena, stdcf, "Length", obj_int(&wdoc.arena, 32));
-
-        pdf_obj *cf = obj_dict(&wdoc.arena);
         dict_set(&wdoc.arena, cf, "StdCF", stdcf);
-
-        pdf_obj *ed = obj_dict(&wdoc.arena);
         dict_set(&wdoc.arena, ed, "Filter", obj_name_c(&wdoc.arena, "Standard"));
         dict_set(&wdoc.arena, ed, "V", obj_int(&wdoc.arena, 5));
         dict_set(&wdoc.arena, ed, "R", obj_int(&wdoc.arena, 6));
@@ -2974,10 +3025,12 @@ static bool unlock_and_collect_pages(parsed_pdf *doc, const char *password,
                                      char *err_buf, size_t err_cap) {
     if (dict_get(doc->trailer, "Encrypt")) {
         if (!password || !password[0]) {
-            set_err(err_buf, err_cap, "PDF is password-protected. Provide its unlock password.");
-            return false;
-        }
-        if (!setup_doc_decryption(doc, password, NULL, err_buf, err_cap)) {
+            char dummy[64];
+            if (!setup_doc_decryption(doc, "", NULL, dummy, sizeof(dummy))) {
+                set_err(err_buf, err_cap, "PDF is password-protected. Provide its unlock password.");
+                return false;
+            }
+        } else if (!setup_doc_decryption(doc, password, NULL, err_buf, err_cap)) {
             return false;
         }
     }
@@ -3053,7 +3106,7 @@ bool pv_decrypt_pdf(const uint8_t *data, size_t len, const char *password,
 
     if (!dict_get(doc.trailer, "Encrypt")) {
         uint8_t *cp = (uint8_t *)malloc(len ? len : 1);
-        if (!cp) { parsed_pdf_free(&doc); return false; }
+        if (!cp) { parsed_pdf_free(&doc); set_err(err_buf, err_cap, "Out of memory."); return false; }
         memcpy(cp, data, len);
         *out_bytes = cp;
         *out_len = len;
@@ -3173,6 +3226,14 @@ bool pv_inspect_pdf(const uint8_t *data, size_t len, const char *test_password,
             out->page_count = count_doc_pages(&doc);
         } else {
             strcpy(out->password_status, "INCORRECT PASSWORD");
+        }
+    } else {
+        /* Detect permissions-only PDFs that open with an empty user password */
+        const char *role = NULL;
+        char dummy[64];
+        if (setup_doc_decryption(&doc, "", &role, dummy, sizeof(dummy))) {
+            out->open_without_password = true;
+            out->page_count = count_doc_pages(&doc);
         }
     }
 
@@ -3317,13 +3378,16 @@ static void append_winansi_pdf_string(bytebuf *bb, const char *s, size_t len) {
         if (c < 0x80) {
             cp = c;
             i += 1;
-        } else if ((c & 0xe0) == 0xc0 && i + 1 < len) {
+        } else if ((c & 0xe0) == 0xc0 && i + 1 < len && ((unsigned char)s[i + 1] & 0xc0) == 0x80) {
             cp = ((uint32_t)(c & 0x1f) << 6) | ((uint32_t)s[i + 1] & 0x3f);
             i += 2;
-        } else if ((c & 0xf0) == 0xe0 && i + 2 < len) {
+        } else if ((c & 0xf0) == 0xe0 && i + 2 < len &&
+                   ((unsigned char)s[i + 1] & 0xc0) == 0x80 && ((unsigned char)s[i + 2] & 0xc0) == 0x80) {
             cp = ((uint32_t)(c & 0x0f) << 12) | (((uint32_t)s[i + 1] & 0x3f) << 6) | ((uint32_t)s[i + 2] & 0x3f);
             i += 3;
-        } else if ((c & 0xf8) == 0xf0 && i + 3 < len) {
+        } else if ((c & 0xf8) == 0xf0 && i + 3 < len &&
+                   ((unsigned char)s[i + 1] & 0xc0) == 0x80 && ((unsigned char)s[i + 2] & 0xc0) == 0x80 &&
+                   ((unsigned char)s[i + 3] & 0xc0) == 0x80) {
             cp = '?';
             i += 4;
         } else {
@@ -3501,6 +3565,9 @@ bool pv_stamp_pdf(const uint8_t *data, size_t len, const char *unlock_password,
             snprintf(nb, sizeof(nb), "%.3f", vh);
             arr_push(&wdoc.arena, mb, obj_real(&wdoc.arena, nb, strlen(nb)));
             dict_set(&wdoc.arena, pdict, "MediaBox", mb);
+            /* Explicitly override any inherited /Rotate or /CropBox from ancestor /Pages nodes */
+            dict_set(&wdoc.arena, pdict, "Rotate", obj_int(&wdoc.arena, 0));
+            if (pn->inh_cropbox) dict_set(&wdoc.arena, pdict, "CropBox", mb);
             res_dict = obj_dict(&wdoc.arena);
             fonts_dict = obj_dict(&wdoc.arena);
             xobjs_dict = obj_dict(&wdoc.arena);
@@ -3560,6 +3627,10 @@ bool pv_stamp_pdf(const uint8_t *data, size_t len, const char *unlock_password,
         for (size_t ei = 0; ei < edit_count; ei++) {
             const pv_pdf_edit *e = &edits[ei];
             if (e->page_index != (int)pi) continue;
+            if (e->kind != PV_EDIT_FLATTEN &&
+                (!isfinite(e->x) || !isfinite(e->y) || !isfinite(e->w) || !isfinite(e->h))) {
+                continue;
+            }
 
             if (e->kind == PV_EDIT_RECT) {
                 bb_puts(&ov, "q\n");
@@ -3567,7 +3638,7 @@ bool pv_stamp_pdf(const uint8_t *data, size_t len, const char *unlock_password,
                 bb_printf(&ov, "%.2f %.2f %.2f %.2f re f\n", e->x, vh - (e->y + e->h), e->w, e->h);
                 bb_puts(&ov, "Q\n");
             } else if (e->kind == PV_EDIT_CHECK) {
-                double sw = e->stroke_width > 0.2 ? e->stroke_width : (e->h * 0.14);
+                double sw = (isfinite(e->stroke_width) && e->stroke_width > 0.2) ? e->stroke_width : (e->h * 0.14);
                 if (sw < 1.2) sw = 1.2;
                 bb_puts(&ov, "q\n1 J 1 j\n");
                 bb_printf(&ov, "%.2f w\n", sw);
@@ -3577,7 +3648,7 @@ bool pv_stamp_pdf(const uint8_t *data, size_t len, const char *unlock_password,
                 double p3x = e->x + e->w * 0.86, p3y = vh - (e->y + e->h * 0.22);
                 bb_printf(&ov, "%.2f %.2f m %.2f %.2f l %.2f %.2f l S\nQ\n", p1x, p1y, p2x, p2y, p3x, p3y);
             } else if (e->kind == PV_EDIT_CROSS) {
-                double sw = e->stroke_width > 0.2 ? e->stroke_width : (e->h * 0.14);
+                double sw = (isfinite(e->stroke_width) && e->stroke_width > 0.2) ? e->stroke_width : (e->h * 0.14);
                 if (sw < 1.2) sw = 1.2;
                 bb_puts(&ov, "q\n1 J 1 j\n");
                 bb_printf(&ov, "%.2f w\n", sw);
@@ -3588,14 +3659,14 @@ bool pv_stamp_pdf(const uint8_t *data, size_t len, const char *unlock_password,
                           ax, ay, bx, by, bx, ay, ax, by);
             } else if (e->kind == PV_EDIT_INK) {
                 if (!e->ink_xy || e->ink_pairs == 0) continue;
-                double sw = e->stroke_width > 0.2 ? e->stroke_width : 2.2;
+                double sw = (isfinite(e->stroke_width) && e->stroke_width > 0.2) ? e->stroke_width : 2.2;
                 bb_puts(&ov, "q\n1 J 1 j\n");
                 bb_printf(&ov, "%.2f w\n", sw);
                 emit_rgb_color(&ov, e->rgb, "RG");
                 size_t seg_start = 0;
                 for (size_t k = 0; k <= e->ink_pairs; k++) {
                     bool is_sep = (k == e->ink_pairs) ||
-                                  isnan(e->ink_xy[k * 2]) || isnan(e->ink_xy[k * 2 + 1]);
+                                  !isfinite(e->ink_xy[k * 2]) || !isfinite(e->ink_xy[k * 2 + 1]);
                     if (is_sep) {
                         if (k > seg_start) {
                             emit_ink_stroke(&ov, e->ink_xy + seg_start * 2, k - seg_start,
@@ -3627,7 +3698,7 @@ bool pv_stamp_pdf(const uint8_t *data, size_t len, const char *unlock_password,
                     dict_set(&wdoc.arena, fonts_dict, fname, obj_ref(&wdoc.arena, font_ids[fid], 0));
                     touched_fonts = true;
 
-                    double fs = e->font_size;
+                    double fs = isfinite(e->font_size) ? e->font_size : 12.0;
                     if (fs < 4.0) fs = 12.0;
                     if (fs > 200.0) fs = 200.0;
                     double lh = fs * 1.25;
@@ -3690,7 +3761,7 @@ bool pv_stamp_pdf(const uint8_t *data, size_t len, const char *unlock_password,
             pdf_obj *ov_dict = obj_dict(&wdoc.arena);
             wdoc.objs[ov_id] = make_stream_obj(&wdoc.arena, ov_dict, ov.data, ov.len);
         }
-        free(ov.data);
+        if (ov.data) { pv_secure_zero(ov.data, ov.len); free(ov.data); }
 
         if (has_orig_contents) {
             if (q_stream_id == 0) {
@@ -3731,13 +3802,17 @@ bool pv_stamp_pdf(const uint8_t *data, size_t len, const char *unlock_password,
 
     if (any_flattened && root_id > 0 && (size_t)root_id < (size_t)wdoc.cap && wdoc.objs[root_id] &&
         wdoc.objs[root_id]->type == OBJ_DICT) {
-        /* Form field values and the tagged-structure tree can repeat the text of a redacted
-           page: drop them document-wide (fields on other pages keep their printed appearance). */
+        /* Form field values, tagged structure, XMP metadata, app PieceInfo, Threads, and
+           trailer /Info can repeat text from a redacted page: drop them document-wide. */
         pdf_obj *cat = shallow_clone_dict(&wdoc.arena, wdoc.objs[root_id]);
         dict_set(&wdoc.arena, cat, "AcroForm", NULL);
         dict_set(&wdoc.arena, cat, "StructTreeRoot", NULL);
         dict_set(&wdoc.arena, cat, "MarkInfo", NULL);
+        dict_set(&wdoc.arena, cat, "Metadata", NULL);
+        dict_set(&wdoc.arena, cat, "PieceInfo", NULL);
+        dict_set(&wdoc.arena, cat, "Threads", NULL);
         wdoc.objs[root_id] = cat;
+        info_id = 0;
 
         /* Surviving annotations must not keep a path back to content of redacted pages:
            widget /Parent (sibling fields' values) and reply chains (/IRT) are unlinked. */

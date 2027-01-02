@@ -58,6 +58,7 @@ typedef struct {
 
 static bool jb_reserve(jbuf *j, size_t extra) {
     if (j->oom) return false;
+    if (extra > SIZE_MAX - 1u - j->pos) { j->oom = true; return false; }
     size_t need = j->pos + extra + 1;
     if (need <= g_json_cap && g_json) return true;
     size_t ncap = g_json_cap ? g_json_cap : 4096;
@@ -193,6 +194,7 @@ int pv_wasm_presets_json(void) {
         jb_raw(&j, "}");
     }
     jb_raw(&j, "]");
+    if (j.oom) { set_wasm_err("Out of memory."); return 0; }
     return 1;
 }
 
@@ -221,6 +223,7 @@ int pv_wasm_analyze_password(const char *pw) {
     jb_raw(&j, ",\"byte_len\":"); jb_int(&j, a.byte_len);
     jb_raw(&j, ",\"warnings\":"); jb_str(&j, a.warnings);
     jb_raw(&j, "}");
+    if (j.oom) { set_wasm_err("Out of memory."); return 0; }
     return 1;
 }
 
@@ -326,6 +329,7 @@ int pv_wasm_inspect_ex(const uint8_t *data, size_t len, const char *test_pw,
                  vr.mem_kib / 1024u, vr.t_cost);
         jb_raw(&j, "{\"is_vault\":true");
         jb_raw(&j, ",\"encrypted\":true");
+        jb_raw(&j, ",\"open_without_password\":false");
         jb_raw(&j, ",\"pdf_version\":\"VAULT\"");
         jb_raw(&j, ",\"page_count\":-1");
         jb_raw(&j, ",\"encrypt_metadata\":true");
@@ -338,6 +342,7 @@ int pv_wasm_inspect_ex(const uint8_t *data, size_t len, const char *test_pw,
         jb_raw(&j, ",\"lanes\":"); jb_int(&j, (long long)vr.lanes);
         jb_raw(&j, ",\"payload_len\":"); jb_int(&j, (long long)vr.payload_len);
         jb_raw(&j, "}");
+        if (j.oom) { set_wasm_err("Out of memory."); return 0; }
         return 1;
     }
 
@@ -348,6 +353,7 @@ int pv_wasm_inspect_ex(const uint8_t *data, size_t len, const char *test_pw,
 
     jb_raw(&j, "{\"is_vault\":false");
     jb_raw(&j, ",\"encrypted\":"); jb_bool(&j, r.encrypted);
+    jb_raw(&j, ",\"open_without_password\":"); jb_bool(&j, r.open_without_password);
     jb_raw(&j, ",\"pdf_version\":"); jb_str(&j, r.pdf_version);
     jb_raw(&j, ",\"page_count\":"); jb_int(&j, r.page_count);
     jb_raw(&j, ",\"V\":"); jb_int(&j, r.V);
@@ -360,6 +366,7 @@ int pv_wasm_inspect_ex(const uint8_t *data, size_t len, const char *test_pw,
     jb_raw(&j, ",\"p_value\":"); jb_int(&j, (long long)r.P);
     jb_raw(&j, ",\"password_status\":"); jb_str(&j, r.password_status);
     jb_raw(&j, "}");
+    if (j.oom) { set_wasm_err("Out of memory."); return 0; }
     return 1;
 }
 
@@ -416,6 +423,7 @@ int pv_wasm_decrypt_ex(const uint8_t *data, size_t len, const char *pw,
     jb_raw(&j, ",\"role\":"); jb_str(&j, role ? role : "valid");
     jb_raw(&j, ",\"out_len\":"); jb_int(&j, (long long)plain_len);
     jb_raw(&j, "}");
+    if (j.oom) { pv_wasm_out_clear(); set_wasm_err("Out of memory."); return 0; }
     return 1;
 }
 
@@ -449,10 +457,8 @@ static bool vault_unlock_with_optional_kf(const uint8_t *data, size_t len,
                                           uint8_t **copy, size_t *copy_len) {
     char derived[96] = {0};
     bool ok = false;
-    if (unlock_pw && unlock_pw[0]) {
-        ok = pv_vault_decrypt(data, len, unlock_pw, copy, copy_len, g_err, sizeof(g_err));
-    }
-    if (!ok && kf && kf_len > 0) {
+    /* Try the 2FA derived key first when a keyfile is attached (avoids running Argon2id twice). */
+    if (kf && kf_len > 0) {
         const char *eff = derive_effective_pw(unlock_pw, kf, kf_len, derived, NULL);
         if (!eff) {
             set_wasm_err("Failed to hash keyfile.");
@@ -460,6 +466,9 @@ static bool vault_unlock_with_optional_kf(const uint8_t *data, size_t len,
             return false;
         }
         ok = pv_vault_decrypt(data, len, eff, copy, copy_len, g_err, sizeof(g_err));
+    }
+    if (!ok && unlock_pw && unlock_pw[0]) {
+        ok = pv_vault_decrypt(data, len, unlock_pw, copy, copy_len, g_err, sizeof(g_err));
     }
     pv_secure_zero(derived, sizeof(derived));
     if (!ok && (!unlock_pw || !unlock_pw[0]) && (!kf || kf_len == 0)) {
@@ -519,25 +528,37 @@ int pv_wasm_inputs_add_ex(const uint8_t *data, size_t len,
         copy_len = len;
     }
 
+    char *d_name = dup_str_safe(name ? name : "document.pdf");
+    char *d_pages = dup_str_safe(pages ? pages : "");
+    char *d_pw = (unlock_pw && unlock_pw[0]) ? dup_str_safe(unlock_pw) : NULL;
+    char *d_alt = NULL;
+    bool str_ok = d_name && d_pages && (!(unlock_pw && unlock_pw[0]) || d_pw);
+    if (str_ok && kf && kf_len > 0) {
+        const char *eff = derive_effective_pw(unlock_pw, kf, kf_len, derived, NULL);
+        if (eff) d_alt = dup_str_safe(eff);
+        pv_secure_zero(derived, sizeof(derived));
+        if (!d_alt) str_ok = false;
+    }
+    if (!str_ok) {
+        pv_secure_zero(copy, copy_len);
+        free(copy);
+        free(d_name);
+        free(d_pages);
+        if (d_pw) { pv_secure_zero(d_pw, strlen(d_pw)); free(d_pw); }
+        if (d_alt) { pv_secure_zero(d_alt, strlen(d_alt)); free(d_alt); }
+        set_wasm_err("Out of memory adding input.");
+        return 0;
+    }
+
     wasm_input_item *it = &g_inputs[g_input_count++];
     memset(it, 0, sizeof(*it));
     it->data = copy;
     it->len = copy_len;
-    it->name = dup_str_safe(name ? name : "document.pdf");
-    it->pages = dup_str_safe(pages ? pages : "");
-    it->password = (unlock_pw && unlock_pw[0]) ? dup_str_safe(unlock_pw) : NULL;
-    if (kf && kf_len > 0) {
-        const char *eff = derive_effective_pw(unlock_pw, kf, kf_len, derived, NULL);
-        if (eff) it->password_alt = dup_str_safe(eff);
-        pv_secure_zero(derived, sizeof(derived));
-    }
+    it->name = d_name;
+    it->pages = d_pages;
+    it->password = d_pw;
+    it->password_alt = d_alt;
     return 1;
-}
-
-PV_EXPORT("pv_inputs_add")
-int pv_wasm_inputs_add(const uint8_t *data, size_t len,
-                       const char *name, const char *pages, const char *unlock_pw) {
-    return pv_wasm_inputs_add_ex(data, len, name, pages, unlock_pw, NULL, 0);
 }
 
 /*
@@ -559,6 +580,11 @@ int pv_wasm_combine_encrypt_ex(const char *user_pw, const char *owner_pw,
 
     if (g_input_count == 0) {
         set_wasm_err("No PDF files added.");
+        return 0;
+    }
+    if (kf_len > PV_WASM_MAX_KEYFILE_BYTES) {
+        pv_wasm_inputs_reset();
+        set_wasm_err("Invalid keyfile length.");
         return 0;
     }
 
@@ -690,6 +716,7 @@ int pv_wasm_combine_encrypt_ex(const char *user_pw, const char *owner_pw,
     jb_raw(&j, ",\"used_keyfile\":"); jb_bool(&j, used_kf);
     jb_raw(&j, ",\"out_len\":"); jb_int(&j, (long long)final_len);
     jb_raw(&j, "}");
+    if (j.oom) { pv_wasm_out_clear(); set_wasm_err("Out of memory."); return 0; }
     return 1;
 }
 
@@ -810,7 +837,9 @@ int pv_wasm_edits_add_image(int page_idx, double x, double y, double w, double h
                             const uint8_t *alpha_data, size_t alpha_len,
                             int flate_compressed) {
     g_err[0] = '\0';
-    if (!rgb_data || rgb_len == 0 || img_w <= 0 || img_h <= 0 || img_w > 20000 || img_h > 20000) {
+    if (!rgb_data || rgb_len == 0 || rgb_len > PV_WASM_MAX_INPUT_BYTES ||
+        alpha_len > PV_WASM_MAX_INPUT_BYTES ||
+        img_w <= 0 || img_h <= 0 || img_w > 20000 || img_h > 20000) {
         set_wasm_err("Invalid signature image buffer.");
         return 0;
     }
@@ -835,6 +864,7 @@ int pv_wasm_edits_add_image(int page_idx, double x, double y, double w, double h
     if (alpha_data && alpha_len > 0) {
         it->owned_alpha = (uint8_t *)malloc(alpha_len);
         if (!it->owned_alpha) {
+            pv_secure_zero(it->owned_rgb, rgb_len);
             free(it->owned_rgb);
             it->owned_rgb = NULL;
             g_edit_count--;
@@ -862,11 +892,15 @@ PV_EXPORT("pv_edits_add_flatten")
 int pv_wasm_edits_add_flatten(int page_idx, int img_w, int img_h,
                               const uint8_t *rgb_data, size_t rgb_len, int flate_compressed) {
     g_err[0] = '\0';
-    if (!rgb_data || rgb_len == 0 || img_w <= 0 || img_h <= 0 || img_w > 20000 || img_h > 20000) {
+    if (!rgb_data || rgb_len == 0 || rgb_len > PV_WASM_MAX_INPUT_BYTES ||
+        img_w <= 0 || img_h <= 0 || img_w > 20000 || img_h > 20000) {
         set_wasm_err("Invalid redaction page image.");
         return 0;
     }
-    if (!flate_compressed && rgb_len != (size_t)img_w * (size_t)img_h * 3u) {
+    if (!flate_compressed &&
+        ((size_t)img_w > (SIZE_MAX / (size_t)img_h) ||
+         (size_t)img_w * (size_t)img_h > (SIZE_MAX / 3u) ||
+         rgb_len != (size_t)img_w * (size_t)img_h * 3u)) {
         set_wasm_err("Redaction image size mismatch.");
         return 0;
     }
@@ -944,11 +978,10 @@ int pv_wasm_page_boxes_ex(const uint8_t *data, size_t len, const char *unlock_pw
 
     pv_page_box *boxes = NULL;
     size_t count = 0;
-    bool ok = pv_get_page_boxes(pdf_data, pdf_len, unlock_pw, &boxes, &count, g_err, sizeof(g_err));
-    if (!ok && eff_pw && unlock_pw && strcmp(eff_pw, unlock_pw) != 0) {
-        ok = pv_get_page_boxes(pdf_data, pdf_len, eff_pw, &boxes, &count, g_err, sizeof(g_err));
-    } else if (!ok && eff_pw && (!unlock_pw || !unlock_pw[0])) {
-        ok = pv_get_page_boxes(pdf_data, pdf_len, eff_pw, &boxes, &count, g_err, sizeof(g_err));
+    const char *first_pw = (eff_pw && eff_pw[0]) ? eff_pw : unlock_pw;
+    bool ok = pv_get_page_boxes(pdf_data, pdf_len, first_pw, &boxes, &count, g_err, sizeof(g_err));
+    if (!ok && unlock_pw && unlock_pw[0] && first_pw != unlock_pw && strcmp(first_pw, unlock_pw) != 0) {
+        ok = pv_get_page_boxes(pdf_data, pdf_len, unlock_pw, &boxes, &count, g_err, sizeof(g_err));
     }
     pv_secure_zero(derived, sizeof(derived));
     if (unvault) { pv_secure_zero(unvault, pdf_len); free(unvault); }
@@ -971,11 +1004,6 @@ int pv_wasm_page_boxes_ex(const uint8_t *data, size_t len, const char *unlock_pw
         return 0;
     }
     return 1;
-}
-
-PV_EXPORT("pv_page_boxes")
-int pv_wasm_page_boxes(const uint8_t *data, size_t len, const char *unlock_pw) {
-    return pv_wasm_page_boxes_ex(data, len, unlock_pw, NULL, 0);
 }
 
 PV_EXPORT("pv_apply_edits_ex")
@@ -1044,10 +1072,11 @@ int pv_wasm_apply_edits_ex(const uint8_t *data, size_t len, const char *unlock_p
     uint8_t *out_bytes = NULL;
     size_t out_len = 0;
     int total_pages = 0;
-    bool ok = pv_stamp_pdf(pdf_data, pdf_len, stamp_pw, arr, n,
+    const char *first_pw = (kf && kf_len > 0 && derived[0]) ? derived : stamp_pw;
+    bool ok = pv_stamp_pdf(pdf_data, pdf_len, first_pw, arr, n,
                            &out_bytes, &out_len, &total_pages, g_err, sizeof(g_err));
-    if (!ok && kf && kf_len > 0 && derived[0]) {
-        ok = pv_stamp_pdf(pdf_data, pdf_len, derived, arr, n,
+    if (!ok && stamp_pw && stamp_pw[0] && first_pw != stamp_pw) {
+        ok = pv_stamp_pdf(pdf_data, pdf_len, stamp_pw, arr, n,
                           &out_bytes, &out_len, &total_pages, g_err, sizeof(g_err));
     }
 
@@ -1070,10 +1099,6 @@ int pv_wasm_apply_edits_ex(const uint8_t *data, size_t len, const char *unlock_p
     jb_raw(&j, ",\"applied_edits\":"); jb_int(&j, (long long)n);
     jb_raw(&j, ",\"out_len\":"); jb_int(&j, (long long)out_len);
     jb_raw(&j, "}");
+    if (j.oom) { pv_wasm_out_clear(); set_wasm_err("Out of memory."); return 0; }
     return 1;
-}
-
-PV_EXPORT("pv_apply_edits")
-int pv_wasm_apply_edits(const uint8_t *data, size_t len, const char *unlock_pw) {
-    return pv_wasm_apply_edits_ex(data, len, unlock_pw, NULL, 0);
 }

@@ -257,6 +257,7 @@
 
   /* files: [{ name, bytes: Uint8Array }] -> Blob (PDFs are already compressed, so entries are stored) */
   function buildZip(files) {
+    if (files.length > 0xFFFF) throw new Error('Too many files for a single ZIP archive.');
     const te = new TextEncoder();
     const now = new Date();
     const dosTime = ((now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1)) & 0xFFFF;
@@ -267,6 +268,9 @@
     for (const f of files) {
       const name = te.encode(sanitizeDownloadName(f.name, 'document.pdf'));
       const data = f.bytes;
+      if (offset + 30 + name.length + data.length > 0xFFFFFFFF) {
+        throw new Error('Combined ZIP archive exceeds 4 GB limit.');
+      }
       const crc = crc32(data);
       const lh = new DataView(new ArrayBuffer(30));
       lh.setUint32(0, 0x04034b50, true);
@@ -518,6 +522,8 @@
       const blob = await new Promise((resolve, reject) => {
         canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Failed to encode image.'))), 'image/jpeg', 0.92);
       });
+      canvas.width = 0;
+      canvas.height = 0;
       const jpegBytes = new Uint8Array(await blob.arrayBuffer());
 
       /* Match Letter width (612 pt portrait, 792 pt landscape) preserving exact aspect ratio */
@@ -541,6 +547,7 @@
     const tech = rep.algorithm || '';
     if (rep.is_vault) return { cls: 'badge-ok', text: '.pdfvault', tip: tech || ('Vault · ' + Math.round((rep.mem_kib || 65536) / 1024) + ' MiB') };
     if (!rep.encrypted) return { cls: 'badge-neutral', text: 'No password', tip: 'Unencrypted' };
+    if (rep.open_without_password) return { cls: 'badge-warn', text: 'Limits only', tip: (tech || 'Permissions-only lock') + ' · opens without a password' };
     if (rep.rating === 'MAXIMUM') return { cls: 'badge-ok', text: 'Has a password', tip: tech || 'AES-256 R=6' };
     if (rep.rating === 'OUTDATED') return { cls: 'badge-warn', text: 'Older protection', tip: tech || 'Legacy R=5' };
     if (rep.rating === 'MODERATE') return { cls: 'badge-warn', text: 'Older protection', tip: tech || 'AES-128' };
@@ -551,6 +558,7 @@
   function plainProtection(rep) {
     if (rep.is_vault) return { cls: 'badge-ok', text: 'Very strong', note: 'A .pdfvault file: extra-strong protection that only PDFVault can open.' };
     if (!rep.encrypted) return { cls: 'badge-neutral', text: 'None', note: 'Anyone can open this file — it has no password.' };
+    if (rep.open_without_password) return { cls: 'badge-warn', text: 'Limits only', note: 'Anyone can open this file without a password — it only has print/copy limits.' };
     switch (rep.rating) {
       case 'MAXIMUM': return { cls: 'badge-ok', text: 'Strong', note: 'Modern encryption. Only someone with the password can open it.' };
       case 'OUTDATED': return { cls: 'badge-warn', text: 'Outdated', note: 'An older method that lets attackers guess passwords quickly. Consider protecting it again.' };
@@ -641,13 +649,15 @@
     for (const p of pending) p.reject(err);
   }
 
-  function rawRpc(cmd, payload) {
+  function rawRpc(cmd, payload, transfer) {
     if (state.worker) {
       return new Promise((resolve, reject) => {
         const id = state.nextRpcId++;
         state.pending.set(id, { resolve, reject });
         try {
-          state.worker.postMessage(Object.assign({ id, cmd }, payload || {}));
+          const msg = Object.assign({ id, cmd }, payload || {});
+          if (transfer && transfer.length) state.worker.postMessage(msg, transfer);
+          else state.worker.postMessage(msg);
         } catch (err) {
           /* A pending entry that can never settle would block every later respawn in rpc() */
           state.pending.delete(id);
@@ -671,7 +681,7 @@
     return Promise.reject(new Error('Still starting up — try again in a moment.'));
   }
 
-  async function rpc(cmd, payload) {
+  async function rpc(cmd, payload, transfer) {
     if (state.readyPromise) await state.readyPromise;
     /* Restart the engine between jobs (never mid-operation) after a crash or a big memory spike:
        WebAssembly memory never shrinks, and a trapped instance must not be reused. */
@@ -679,7 +689,7 @@
       state.needsRespawn = false;
       await initEngine();
     }
-    return rawRpc(cmd, payload);
+    return rawRpc(cmd, payload, transfer);
   }
 
   async function initEngine() {
@@ -776,7 +786,8 @@
         } catch (cloneErr) {
           /* Some browsers disallow cloning WebAssembly.Module to blob: workers from file:// origins */
           if (cloneErr && /DataCloneError|clone/i.test(String(cloneErr.name || cloneErr.message))) {
-            initRes = await rawRpc('init', { wasmBytes: cached.bytes.slice().buffer });
+            const copyBuf = cached.bytes.slice().buffer;
+            initRes = await rawRpc('init', { wasmBytes: copyBuf }, [copyBuf]);
           } else {
             throw cloneErr;
           }
@@ -839,6 +850,7 @@
     for (const it of state.queue) {
       zeroU8(it.bytes);
       it.unlockPassword = '';
+      if (it.unlockKeyfile) { zeroU8(it.unlockKeyfile.bytes); it.unlockKeyfile = null; }
     }
     state.queue = [];
 
@@ -1182,9 +1194,9 @@
       const ukWrap = document.createElement('div');
       ukWrap.className = 'file-field';
       const ukLbl = document.createElement('label');
-      const needsUnlock = item.inspect && item.inspect.encrypted;
+      const needsUnlock = item.inspect && item.inspect.encrypted && !item.inspect.open_without_password;
       ukLbl.textContent = needsUnlock ? 'Its password' : 'Password';
-      setTip(ukLbl, needsUnlock ? 'Source password: this file is encrypted, so PDFVault needs its current password to read it' : '');
+      setTip(ukLbl, needsUnlock ? 'Source password: this file is encrypted, so PDFVault needs its current password (and key file, if it used one) to read it' : '');
       const ukInp = document.createElement('input');
       ukInp.type = 'password';
       ukInp.className = 'mono';
@@ -1196,6 +1208,53 @@
       ukInp.addEventListener('input', () => { item.unlockPassword = ukInp.value; });
       ukWrap.appendChild(ukLbl);
       ukWrap.appendChild(ukInp);
+      if (needsUnlock || item.unlockKeyfile) {
+        const kfRow = document.createElement('div');
+        kfRow.className = 'file-kf-row';
+        if (item.unlockKeyfile) {
+          const kfName = document.createElement('span');
+          kfName.className = 'file-kf-name';
+          kfName.title = item.unlockKeyfile.name;
+          kfName.textContent = 'Key: ' + item.unlockKeyfile.name;
+          const kfClr = document.createElement('button');
+          kfClr.type = 'button';
+          kfClr.className = 'btn btn-sm btn-danger';
+          kfClr.title = 'Remove unlock key file';
+          kfClr.textContent = '×';
+          kfClr.addEventListener('click', () => {
+            if (item.unlockKeyfile) zeroU8(item.unlockKeyfile.bytes);
+            item.unlockKeyfile = null;
+            renderQueue();
+          });
+          kfRow.appendChild(kfName);
+          kfRow.appendChild(kfClr);
+        } else {
+          const kfBtn = document.createElement('button');
+          kfBtn.type = 'button';
+          kfBtn.className = 'btn btn-sm';
+          kfBtn.textContent = '+ Key file…';
+          kfBtn.title = 'Attach this file\'s unlock key file (if it used 2FA)';
+          kfBtn.addEventListener('click', () => {
+            const inp = document.createElement('input');
+            inp.type = 'file';
+            inp.addEventListener('change', async () => {
+              const f = inp.files && inp.files[0];
+              if (!f) return;
+              if (f.size > MAX_KEYFILE_BYTES) {
+                setStatus($('protectStatus'), 'err', 'That key file is too large (max 1 MB).');
+                return;
+              }
+              const bytes = new Uint8Array(await f.arrayBuffer());
+              if (item.unlockKeyfile) zeroU8(item.unlockKeyfile.bytes);
+              item.unlockKeyfile = { name: f.name, bytes };
+              renderQueue();
+            });
+            inp.click();
+          });
+          kfRow.appendChild(kfBtn);
+        }
+        ukWrap.appendChild(kfRow);
+      }
       row.appendChild(ukWrap);
 
       const acts = document.createElement('div');
@@ -1236,6 +1295,11 @@
       btnDel.textContent = '×';
       btnDel.addEventListener('click', () => {
         zeroU8(state.queue[idx].bytes);
+        state.queue[idx].unlockPassword = '';
+        if (state.queue[idx].unlockKeyfile) {
+          zeroU8(state.queue[idx].unlockKeyfile.bytes);
+          state.queue[idx].unlockKeyfile = null;
+        }
         state.queue.splice(idx, 1);
         renderQueue();
         updateProtectButton();
@@ -1252,7 +1316,7 @@
     updateProtectButton();
   }
 
-  async function addFilesToQueue(files, prefillUnlockPw) {
+  async function addFilesToQueue(files, prefillUnlockPw, prefillUnlockKf) {
     setStatus($('protectStatus'), '', '');
     for (const file of files) {
       if (file.size > MAX_FILE_BYTES) {
@@ -1290,6 +1354,7 @@
         imgDims,
         pages: '',
         unlockPassword: prefillUnlockPw || '',
+        unlockKeyfile: prefillUnlockKf ? { name: prefillUnlockKf.name, bytes: prefillUnlockKf.bytes.slice() } : null,
         inspect: initialInspect,
         inspectErr: null
       };
@@ -1306,7 +1371,14 @@
       renderQueue();
       if (!isImage && state.ready) {
         try {
-          item.inspect = await rpc('inspect', { bytes: item.bytes, testPassword: item.unlockPassword });
+          const kfForInspect = item.unlockKeyfile
+            ? item.unlockKeyfile.bytes
+            : (state.protectKf ? state.protectKf.bytes : null);
+          item.inspect = await rpc('inspect', {
+            bytes: item.bytes,
+            testPassword: item.unlockPassword,
+            keyfileBytes: kfForInspect
+          });
         } catch (err) {
           item.inspectErr = err.message;
         }
@@ -1318,7 +1390,11 @@
   bindDropzone($('dropProtect'), $('fileInputProtect'), (files) => addFilesToQueue(files));
   $('btnAddFiles').addEventListener('click', () => $('fileInputProtect').click());
   $('btnClearFiles').addEventListener('click', () => {
-    for (const it of state.queue) zeroU8(it.bytes);
+    for (const it of state.queue) {
+      zeroU8(it.bytes);
+      it.unlockPassword = '';
+      if (it.unlockKeyfile) { zeroU8(it.unlockKeyfile.bytes); it.unlockKeyfile = null; }
+    }
     state.queue = [];
     renderQueue();
     setStatus($('protectStatus'), '', '');
@@ -1455,6 +1531,8 @@
   function clearClipboardTimers() {
     if (state.clipTimer) { clearTimeout(state.clipTimer); state.clipTimer = null; }
     if (state.clipCountdown) { clearInterval(state.clipCountdown); state.clipCountdown = null; }
+    const btn = $('btnCopyPw');
+    if (btn) btn.textContent = 'Copy';
   }
 
   $('btnCopyPw').addEventListener('click', async () => {
@@ -1514,7 +1592,10 @@
     $('pwInput').value = '';
     $('pwConfirm').value = '';
     $('ownerPwInput').value = '';
-    for (const it of state.queue) it.unlockPassword = '';
+    for (const it of state.queue) {
+      it.unlockPassword = '';
+      if (it.unlockKeyfile) { zeroU8(it.unlockKeyfile.bytes); it.unlockKeyfile = null; }
+    }
     if (state.protectKf) {
       zeroU8(state.protectKf.bytes);
       state.protectKf = null;
@@ -1552,121 +1633,127 @@
       return;
     }
 
-    if (pw && !hasKf) {
-      const analysis = await rpc('analyze', { password: pw });
-      renderAnalysis(analysis);
-      if (aiGate && analysis.effective_bits < 100) {
-        setStatus($('protectStatus'), 'err',
-          'This password isn\'t strong enough (it\'s rated ' + strengthLabel(analysis.effective_bits) + '). Press Generate for a strong one, ' +
-          'make it longer, or add a key file. To use it anyway, untick "Require a strong password".',
-          'Password is ~' + analysis.effective_bits + ' bits (below the 100-bit minimum)');
-        return;
-      }
-    }
-
-    /* The owner password unlocks the same AES key as the open password, so it must be just as
-       strong. With a keyfile the engine binds it to the keyfile too. */
-    const ownerPw = vaultMode ? '' : $('ownerPwInput').value;
-    if (ownerPw && !hasKf && aiGate) {
-      const oa = await rpc('analyze', { password: ownerPw });
-      if (oa.effective_bits < 100) {
-        setStatus($('protectStatus'), 'err',
-          'The password to change the limits is too weak, and it can also open the file with no limits. ' +
-          'Leave it blank (a random one is used) or make it as strong as the main password.',
-          'Owner password is only ~' + oa.effective_bits + ' bits, and it also opens the PDF with full access');
-        return;
-      }
-    }
-
     for (const it of state.queue) {
-      if (it.inspect && it.inspect.encrypted && !it.unlockPassword) {
+      if (it.inspect && it.inspect.encrypted && !it.inspect.open_without_password &&
+          !it.unlockPassword && !it.unlockKeyfile && !hasKf) {
         setStatus($('protectStatus'), 'err', '"' + it.name + '" has a password. Type it next to the file in the list.');
         return;
       }
     }
 
-    const opts = {
-      userPassword: pw,
-      ownerPassword: ownerPw || '',
-      keyfileBytes: hasKf ? state.protectKf.bytes : null,
-      unlockKeyfileBytes: hasKf ? state.protectKf.bytes : null,
-      stripMetadata: $('optStripMeta').checked,
-      sanitizeActive: $('optSanitize').checked,
-      addBookmarks: $('optBookmarks').checked,
-      deduplicateStreams: $('optDedup').checked,
-      allowUnencrypted: false,
-      vaultMode,
-      vaultMemKib: cost.memKib,
-      vaultTCost: cost.tCost,
-      perms: {
-        allowPrintHigh: $('permPrintHigh').checked,
-        allowPrintLow: $('permPrintLow').checked,
-        allowCopy: $('permCopy').checked,
-        allowModify: $('permModify').checked,
-        allowAnnotate: $('permAnnotate').checked,
-        allowForms: $('permAnnotate').checked,
-        allowAssemble: $('permAssemble').checked,
-        allowAccess: $('permAccess').checked
-      }
-    };
-
-    const batch = getOutMode() === 'batch';
     state.busy = true;
     updateProtectButton();
-    setStatus($('protectStatus'), 'info', vaultMode
-      ? 'Protecting… .pdfvault files take a few seconds on purpose — that\'s what makes them hard to crack.'
-      : 'Protecting…',
-      vaultMode
-        ? 'Deriving Argon2id (' + Math.round(cost.memKib / 1024) + ' MiB, ' + cost.tCost + ' passes) + AES-256-GCM…'
-        : 'Encrypting with PDF 2.0 AES-256 (R=6)…');
-
     try {
+      if (pw && !hasKf) {
+        const analysis = await rpc('analyze', { password: pw });
+        renderAnalysis(analysis);
+        if (aiGate && analysis.effective_bits < 100) {
+          setStatus($('protectStatus'), 'err',
+            'This password isn\'t strong enough (it\'s rated ' + strengthLabel(analysis.effective_bits) + '). Press Generate for a strong one, ' +
+            'make it longer, or add a key file. To use it anyway, untick "Require a strong password".',
+            'Password is ~' + analysis.effective_bits + ' bits (below the 100-bit minimum)');
+          return;
+        }
+      }
+
+      /* The owner password unlocks the same AES key as the open password, so it must be just as
+         strong. With a keyfile the engine binds it to the keyfile too. */
+      const ownerPw = vaultMode ? '' : $('ownerPwInput').value;
+      if (ownerPw && !hasKf && aiGate) {
+        const oa = await rpc('analyze', { password: ownerPw });
+        if (oa.effective_bits < 100) {
+          setStatus($('protectStatus'), 'err',
+            'The password to change the limits is too weak, and it can also open the file with no limits. ' +
+            'Leave it blank (a random one is used) or make it as strong as the main password.',
+            'Owner password is only ~' + oa.effective_bits + ' bits, and it also opens the PDF with full access');
+          return;
+        }
+      }
+
+      const opts = {
+        userPassword: pw,
+        ownerPassword: ownerPw || '',
+        keyfileBytes: hasKf ? state.protectKf.bytes : null,
+        unlockKeyfileBytes: hasKf ? state.protectKf.bytes : null,
+        stripMetadata: $('optStripMeta').checked,
+        sanitizeActive: $('optSanitize').checked,
+        addBookmarks: $('optBookmarks').checked,
+        deduplicateStreams: $('optDedup').checked,
+        allowUnencrypted: false,
+        vaultMode,
+        vaultMemKib: cost.memKib,
+        vaultTCost: cost.tCost,
+        perms: {
+          allowPrintHigh: $('permPrintHigh').checked,
+          allowPrintLow: $('permPrintLow').checked,
+          allowCopy: $('permCopy').checked,
+          allowModify: $('permModify').checked,
+          allowAnnotate: $('permAnnotate').checked,
+          allowForms: $('permAnnotate').checked,
+          allowAssemble: $('permAssemble').checked,
+          allowAccess: $('permAccess').checked
+        }
+      };
+
+      const batch = getOutMode() === 'batch';
+      setStatus($('protectStatus'), 'info', vaultMode
+        ? 'Protecting… .pdfvault files take a few seconds on purpose — that\'s what makes them hard to crack.'
+        : 'Protecting…',
+        vaultMode
+          ? 'Deriving Argon2id (' + Math.round(cost.memKib / 1024) + ' MiB, ' + cost.tCost + ' passes) + AES-256-GCM…'
+          : 'Encrypting with PDF 2.0 AES-256 (R=6)…');
+
       if (batch) {
         let totalPages = 0;
         let sanitized = 0;
         const outputs = [];
         const usedNames = new Set();
-        for (let i = 0; i < state.queue.length; i++) {
-          const it = state.queue[i];
-          setStatus($('protectStatus'), 'info', 'Protecting ' + (i + 1) + ' of ' + state.queue.length + ': ' + it.name + '…');
-          const res = await rpc('combine', {
-            inputs: [{
-              bytes: it.bytes,
-              name: it.name,
-              pages: it.pages,
-              unlockPassword: it.unlockPassword
-            }],
-            opts
-          });
-          outputs.push({ name: uniqueName(makeBatchFilename(it.name, vaultMode), usedNames), bytes: new Uint8Array(res.bytes) });
-          totalPages += res.info.total_pages;
-          sanitized += res.info.sanitized_items || 0;
+        try {
+          for (let i = 0; i < state.queue.length; i++) {
+            const it = state.queue[i];
+            setStatus($('protectStatus'), 'info', 'Protecting ' + (i + 1) + ' of ' + state.queue.length + ': ' + it.name + '…');
+            const res = await rpc('combine', {
+              inputs: [{
+                bytes: it.bytes,
+                name: it.name,
+                pages: it.pages,
+                unlockPassword: it.unlockPassword,
+                unlockKeyfileBytes: it.unlockKeyfile ? it.unlockKeyfile.bytes : null
+              }],
+              opts
+            });
+            outputs.push({ name: uniqueName(makeBatchFilename(it.name, vaultMode), usedNames), bytes: new Uint8Array(res.bytes) });
+            totalPages += res.info.total_pages;
+            sanitized += res.info.sanitized_items || 0;
+          }
+          /* One download: browsers (especially iOS) block or drop bursts of automatic downloads */
+          let savedAs;
+          if (outputs.length === 1) {
+            triggerDownload(outputs[0].bytes, outputs[0].name);
+            savedAs = outputs[0].name;
+          } else {
+            savedAs = vaultMode ? 'protected_files_vault.zip' : 'protected_files.zip';
+            triggerDownloadBlob(buildZip(outputs), savedAs);
+          }
+          setStatus($('protectStatus'), 'ok',
+            'Done! Saved ' + savedAs + ' — ' + outputs.length + ' file' + (outputs.length === 1 ? '' : 's') + ', ' +
+            totalPages + ' page' + (totalPages === 1 ? '' : 's') + '.' +
+            (hasKf ? ' Opening ' + (outputs.length === 1 ? 'it' : 'them') + ' needs the key file too.' : ''),
+            outputs.length + ' file(s) · ' + totalPages + ' pages' +
+            (sanitized > 0 ? ' · ' + sanitized + ' metadata/active entries stripped' : '') +
+            (vaultMode ? ' · Argon2id ' + Math.round(cost.memKib / 1024) + ' MiB + AES-256-GCM' : ' · AES-256 R=6') +
+            (hasKf ? ' · 2FA keyfile' : ''));
+        } finally {
+          for (const o of outputs) zeroU8(o.bytes);
         }
-        /* One download: browsers (especially iOS) block or drop bursts of automatic downloads */
-        let savedAs;
-        if (outputs.length === 1) {
-          triggerDownload(outputs[0].bytes, outputs[0].name);
-          savedAs = outputs[0].name;
-        } else {
-          savedAs = vaultMode ? 'protected_files_vault.zip' : 'protected_files.zip';
-          triggerDownloadBlob(buildZip(outputs), savedAs);
-        }
-        for (const o of outputs) zeroU8(o.bytes);
-        setStatus($('protectStatus'), 'ok',
-          'Done! Saved ' + savedAs + ' — ' + outputs.length + ' file' + (outputs.length === 1 ? '' : 's') + ', ' +
-          totalPages + ' page' + (totalPages === 1 ? '' : 's') + '.' +
-          (hasKf ? ' Opening ' + (outputs.length === 1 ? 'it' : 'them') + ' needs the key file too.' : ''),
-          outputs.length + ' file(s) · ' + totalPages + ' pages' +
-          (sanitized > 0 ? ' · ' + sanitized + ' metadata/active entries stripped' : '') +
-          (vaultMode ? ' · Argon2id ' + Math.round(cost.memKib / 1024) + ' MiB + AES-256-GCM' : ' · AES-256 R=6') +
-          (hasKf ? ' · 2FA keyfile' : ''));
       } else {
         const res = await rpc('combine', {
           inputs: state.queue.map((it) => ({
             bytes: it.bytes,
             name: it.name,
             pages: it.pages,
-            unlockPassword: it.unlockPassword
+            unlockPassword: it.unlockPassword,
+            unlockKeyfileBytes: it.unlockKeyfile ? it.unlockKeyfile.bytes : null
           })),
           opts
         });
@@ -1675,7 +1762,9 @@
         if (vaultMode && !outName.toLowerCase().endsWith('.pdfvault')) outName += '.pdfvault';
         if (!vaultMode && !outName.toLowerCase().endsWith('.pdf')) outName += '.pdf';
 
-        triggerDownload(new Uint8Array(res.bytes), outName);
+        const outBytes = new Uint8Array(res.bytes);
+        triggerDownload(outBytes, outName);
+        zeroU8(outBytes);
         const parts = [
           res.info.total_pages + ' pages',
           formatBytes(res.info.out_len)
@@ -1709,7 +1798,8 @@
     if (!state.ready || state.busy || state.queue.length === 0) return;
 
     for (const it of state.queue) {
-      if (it.inspect && it.inspect.encrypted && !it.unlockPassword) {
+      if (it.inspect && it.inspect.encrypted && !it.inspect.open_without_password &&
+          !it.unlockPassword && !it.unlockKeyfile && !state.protectKf) {
         setStatus($('protectStatus'), 'err', '"' + it.name + '" has a password. Type it next to the file in the list.');
         return;
       }
@@ -1738,14 +1828,17 @@
           bytes: it.bytes,
           name: it.name,
           pages: it.pages,
-          unlockPassword: it.unlockPassword
+          unlockPassword: it.unlockPassword,
+          unlockKeyfileBytes: it.unlockKeyfile ? it.unlockKeyfile.bytes : null
         })),
         opts
       });
       let outName = state.queue.length === 1
         ? sanitizeDownloadName(stripExt(state.queue[0].name), 'document') + '.pdf'
         : 'combined.pdf';
-      triggerDownload(new Uint8Array(res.bytes), outName);
+      const outBytes = new Uint8Array(res.bytes);
+      triggerDownload(outBytes, outName);
+      zeroU8(outBytes);
       const parts = [res.info.total_pages + ' pages', formatBytes(res.info.out_len)];
       if (res.info.deduped_streams > 0) parts.push(res.info.deduped_streams + ' deduped');
       if (res.info.sanitized_items > 0) parts.push(res.info.sanitized_items + ' stripped');
@@ -1766,7 +1859,9 @@
 
   async function runInspect(ev) {
     if (ev) ev.preventDefault();
-    if (!state.ready || !state.inspectFile) return;
+    if (!state.ready || !state.inspectFile || state.busy) return;
+    state.busy = true;
+    $('btnInspectRun').disabled = true;
     setStatus($('inspectStatus'), 'info', 'Checking…');
     $('inspectReportWrap').classList.add('hidden');
     try {
@@ -1829,6 +1924,9 @@
       $('inspectReportWrap').classList.remove('hidden');
     } catch (err) {
       showError($('inspectStatus'), err, 'Couldn\'t check this file.');
+    } finally {
+      state.busy = false;
+      $('btnInspectRun').disabled = !state.inspectFile;
     }
   }
 
@@ -1853,14 +1951,10 @@
     if (!state.inspectFile) return;
     const pw = $('inspectPw').value || '';
     const f = state.inspectFile.file;
-    if (state.inspectKf) {
-      if (state.protectKf) zeroU8(state.protectKf.bytes);
-      state.protectKf = { name: state.inspectKf.name, bytes: state.inspectKf.bytes.slice() };
-      syncKeyfileUi('protect');
-    }
+    const kf = state.inspectKf ? { name: state.inspectKf.name, bytes: state.inspectKf.bytes } : null;
     $('inspectPw').value = '';
     switchTab('protect');
-    await addFilesToQueue([f], pw);
+    await addFilesToQueue([f], pw, kf);
   });
 
   /* ---------- Unlock / Decrypt Tab ---------- */
@@ -1892,10 +1986,6 @@
     if (!state.ready || !state.decryptFile || state.busy) return;
     const pw = $('decryptPw').value;
     const kf = state.decryptKf;
-    if (!pw && !kf) {
-      setStatus($('decryptStatus'), 'err', 'Type the password (or add the key file).');
-      return;
-    }
     state.busy = true;
     $('btnDecryptRun').disabled = true;
     setStatus($('decryptStatus'), 'info', 'Unlocking…');
@@ -1906,7 +1996,9 @@
         keyfileBytes: kf ? kf.bytes : null
       });
       const outName = sanitizeDownloadName(stripExt(state.decryptFile.name), 'document') + '_unlocked.pdf';
-      triggerDownload(new Uint8Array(res.bytes), outName);
+      const outBytes = new Uint8Array(res.bytes);
+      triggerDownload(outBytes, outName);
+      zeroU8(outBytes);
       setStatus($('decryptStatus'), 'ok',
         'Done! Saved ' + outName + ' — a copy with no password.' +
         (res.info.role === 'owner' ? ' (You used the owner password.)' : ''),

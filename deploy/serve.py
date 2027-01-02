@@ -152,7 +152,13 @@ class HardenedHandler(http.server.BaseHTTPRequestHandler):
             return
 
         filename, mime = entry
-        full_path = os.path.join(self.web_dir, filename)
+        web_root = os.path.realpath(self.web_dir)
+        full_path = os.path.realpath(os.path.join(web_root, filename))
+        if not full_path.startswith(web_root + os.sep):
+            self.send_response(404)
+            self._send_security_headers()
+            self.end_headers()
+            return
         want_gzip = _accepts_gzip(self.headers.get("Accept-Encoding", ""))
         try:
             data, is_gz = _load_asset(full_path, want_gzip)
@@ -193,6 +199,8 @@ def main():
     ap.add_argument("--key", help="TLS private key PEM file (enables HTTPS)")
     args = ap.parse_args()
 
+    if bool(args.cert) != bool(args.key):
+        ap.error("--cert and --key must both be provided to enable HTTPS.")
     is_tls = bool(args.cert and args.key)
     handler = functools.partial(HardenedHandler, web_dir=args.web_dir, is_tls=is_tls)
     httpd = http.server.ThreadingHTTPServer((args.host, args.port), handler)

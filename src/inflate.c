@@ -166,7 +166,7 @@ static bool inflate_raw(const uint8_t *src, size_t src_len, uint8_t **out, size_
             uint16_t len  = (uint16_t)(br.in[br.in_pos] | ((uint16_t)br.in[br.in_pos+1] << 8));
             uint16_t nlen = (uint16_t)(br.in[br.in_pos+2] | ((uint16_t)br.in[br.in_pos+3] << 8));
             br.in_pos += 4;
-            if ((uint16_t)(len ^ nlen) != 0xffff || br.in_pos + len > br.in_len) {
+            if ((uint16_t)(len ^ nlen) != 0xffff || (size_t)len > br.in_len - br.in_pos) {
                 free(ob.data); return false;
             }
             if (!ob_reserve(&ob, len)) { free(ob.data); return false; }
@@ -281,10 +281,16 @@ bool pv_unpredict(const uint8_t *src, size_t src_len,
         if (columns <= 0) columns = 1;
         if (colors <= 0) colors = 1;
         if (bpc <= 0) bpc = 8;
+        if (colors > 16 || (bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16) ||
+            (uint64_t)columns > (uint64_t)MAX_INFLATE_OUT) {
+            return false;
+        }
 
-        size_t bpp = (size_t)((colors * bpc + 7) / 8);
-        size_t row_bytes = (size_t)((columns * colors * bpc + 7) / 8);
-        if (row_bytes == 0) return false;
+        uint64_t bpp64 = ((uint64_t)colors * (uint64_t)bpc + 7u) / 8u;
+        uint64_t row64 = ((uint64_t)columns * (uint64_t)colors * (uint64_t)bpc + 7u) / 8u;
+        if (bpp64 == 0 || row64 == 0 || row64 > (uint64_t)MAX_INFLATE_OUT) return false;
+        size_t bpp = (size_t)bpp64;
+        size_t row_bytes = (size_t)row64;
 
         if (predictor == 2) {
             uint8_t *res = (uint8_t *)malloc(src_len ? src_len : 1);
@@ -305,7 +311,15 @@ bool pv_unpredict(const uint8_t *src, size_t src_len,
         if (predictor >= 10 && predictor <= 15) {
             size_t stride = row_bytes + 1;
             size_t rows = src_len / stride;
-            uint8_t *res = (uint8_t *)calloc(rows ? rows * row_bytes : 1, 1);
+            if (rows == 0) {
+                uint8_t *res = (uint8_t *)calloc(1, 1);
+                if (!res) return false;
+                *out = res;
+                *out_len = 0;
+                return true;
+            }
+            if (rows > MAX_INFLATE_OUT / row_bytes) return false;
+            uint8_t *res = (uint8_t *)calloc(rows * row_bytes, 1);
             uint8_t *prev = (uint8_t *)calloc(row_bytes, 1);
             if (!res || !prev) { free(res); free(prev); return false; }
 

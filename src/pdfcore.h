@@ -48,6 +48,7 @@ typedef struct {
 typedef struct {
     char pdf_version[16];
     bool encrypted;
+    bool open_without_password; /* true if encrypted with empty user password (permissions-only lock) */
     int page_count; /* -1 if locked and password not supplied/valid */
     int V;
     int R;

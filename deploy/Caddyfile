@@ -26,7 +26,7 @@ pdfvault.local {
         Cross-Origin-Opener-Policy "same-origin"
         Cross-Origin-Embedder-Policy "require-corp"
         Cross-Origin-Resource-Policy "same-origin"
-        Permissions-Policy "camera=(), microphone=(), geolocation=(), interest-cohort=()"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
         Cache-Control "no-store"
         -Server
     }
